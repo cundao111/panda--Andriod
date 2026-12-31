@@ -18,6 +18,8 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
         <activity android:name=".CanvasActivity" android:exported="false" />
+        <activity android:name=".CalibrationActivity" android:exported="false" />
+        <activity android:name=".CursorActivity" android:exported="false" />
         <activity android:name=".PairActivity" android:exported="false" android:resizeableActivity="true"/>
         <receiver android:name=".PairReply" android:exported="false"/>
         <service android:name=".OverlayService" android:exported="false" android:foregroundServiceType="specialUse">

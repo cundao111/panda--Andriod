@@ -62,8 +62,8 @@ fun Context.usageAllowed(): Boolean {
 }
 
 object Layouts {
-    val kinds = listOf("hold", "tap", "repeat", "pad", "sight", "fire", "cursor", "cast", "macro", "stick", "swipe", "zoom_in", "zoom_out", "double")
-    val titles = listOf("按住", "点按", "连点", "方向轮盘", "鼠标视角", "开火", "临时光标", "定向施法", "宏", "手柄摇杆", "向上滑动", "双指放大", "双指缩小", "双击")
+    val kinds = listOf("hold", "tap", "repeat", "pad", "sight", "fire", "cursor", "cast", "macro", "stick", "swipe", "zoom_in", "zoom_out", "double","order","look","menu","hero")
+    val titles = listOf("按住", "点按", "连点", "方向轮盘", "鼠标视角", "开火", "临时光标", "定向施法", "宏", "手柄摇杆", "向上滑动", "双指放大", "双指缩小", "双击","顺序点击","自由观察","背包 / 地图","右键移动")
     fun title(b: JSONObject): String {
         val name = b.getJSONObject("action").getString("type")
         return titles.getOrNull(kinds.indexOf(name)) ?: name
@@ -73,6 +73,9 @@ object Layouts {
         val at = point(x, y)
         val a = JSONObject().put("type", type)
         when (type) {
+            "order" -> a.put("points",JSONArray().put(at).put(point((x+.1).coerceAtMost(1.0),y))).put("ms",45).put("interval",90).put("all",true)
+            "look" -> a.put("radius",.2).put("ring",false)
+            "hero" -> a.put("radius",.13)
             "tap" -> a.put("ms", 45)
             "repeat" -> a.put("ms", 35).put("interval", 55)
             "pad" -> a.put("keys", JSONArray(listOf(key, 30, 31, 32))).put("radius", 0.12)
@@ -125,7 +128,31 @@ class Store(context: Context) {
         get() = prefs.getStringSet("games", emptySet()).orEmpty().toSet()
         set(v) { prefs.edit().putStringSet("games", v).apply() }
     fun slot(pkg: String) = prefs.getInt("slot:$pkg", 0)
-    fun switch(pkg: String) { prefs.edit().putInt("slot:$pkg", (slot(pkg)+1)%3).apply() }
+    fun slots(pkg:String) = prefs.getString("ids:$pkg","0,1,2")!!.split(",").map { it.toInt() }
+    fun name(pkg:String,id:Int=slot(pkg))=prefs.getString("name:$pkg:$id","布局 ${id+1}")!!
+    fun select(pkg:String,id:Int) { require(id in slots(pkg));prefs.edit().putInt("slot:$pkg",id).apply() }
+    fun switch(pkg:String) {
+        val ids=slots(pkg)
+        select(pkg,ids[(ids.indexOf(slot(pkg))+1)%ids.size])
+    }
+    fun edit(pkg:String,name:String,copy:Boolean,rename:Boolean) {
+        val ids=slots(pkg)
+        require(name.isNotBlank() && name.length<=32){"名称需为 1–32 个字符"}
+        require(ids.none { this.name(pkg,it)==name && (!rename || it!=slot(pkg)) }){"布局名称已存在"}
+        val n=if(rename)slot(pkg) else (ids.maxOrNull()?:0)+1
+        val edit=prefs.edit().putString("name:$pkg:$n",name)
+        if(!rename){
+            edit.putString("ids:$pkg",(ids+n).joinToString(",")).putInt("slot:$pkg",n)
+            if(copy) edit.putString("profile:$pkg:$n",read(pkg).toString())
+        }
+        edit.apply()
+    }
+    fun delete(pkg:String){
+        val ids=slots(pkg)-slot(pkg)
+        require(ids.isNotEmpty()){"至少保留一套布局"}
+        prefs.edit().putString("ids:$pkg",ids.joinToString(",")).putInt("slot:$pkg",ids.first())
+            .remove("name:$pkg:${slot(pkg)}").remove(id(pkg)).remove("backup:"+id(pkg)).apply()
+    }
     private fun id(pkg: String) = "profile:$pkg:" + slot(pkg)
     fun read(pkg: String) = prefs.getString(id(pkg), null)?.let { JSONObject(it) } ?: Layouts.fresh(pkg)
     fun save(pkg: String, data: JSONObject) {

@@ -4,6 +4,9 @@ use input_types::{Phase, Point, CONTACTS};
 #[derive(Default, Clone)]
 pub struct Task {
     pc: usize,
+    loop_start: usize,
+    left: u16,
+    pub signal: Option<Step>,
     at: u64,
     waiting: bool,
     positions: [Point; CONTACTS],
@@ -43,6 +46,21 @@ impl Task {
             }
             let step = *steps.get(self.pc)?;
             match step {
+                Step::Loop { count } => {
+                    self.left = count;
+                    self.loop_start = self.pc + 1;
+                }
+                Step::EndLoop if self.left > 1 => {
+                    self.left -= 1;
+                    self.pc = self.loop_start;
+                    continue;
+                }
+                Step::EndLoop => (),
+                Step::KeyDown { .. } | Step::KeyUp { .. } | Step::Restore | Step::Mode { .. } => {
+                    self.signal = Some(step);
+                    self.pc += 1;
+                    return Some(now);
+                }
                 Step::Wait { ms } => self.at += u64::from(ms) * 1000,
                 Step::Release if pressed => {
                     self.waiting = true;

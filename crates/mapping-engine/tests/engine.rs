@@ -8,6 +8,7 @@ fn make(actions: Vec<(u16, Action)>) -> Engine {
         width: 1000,
         height: 1000,
         rotation: 0,
+        tuning: Default::default(),
         bindings: actions
             .into_iter()
             .map(|(key, action)| Binding {
@@ -15,6 +16,7 @@ fn make(actions: Vec<(u16, Action)>) -> Engine {
                 at: Point::new(0.5, 0.5),
                 modifiers: vec![],
                 action,
+                params: Default::default(),
             })
             .collect(),
     })

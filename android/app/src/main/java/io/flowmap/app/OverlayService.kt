@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.view.*
 import android.widget.*
 import org.json.JSONObject
+import org.json.JSONArray
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -34,6 +35,35 @@ class OverlayService : Service() {
     private var useMarker = true
     private var opacity = 65
     private var size = 46
+    private var style=0
+    private var hue=0
+    private var reticleSize=26
+    private var hidden=false
+    private var showStats=false
+    private var shown:TextView?=null
+    private var pointer:PointerShape?=null
+    private var generation=-1L
+    private var hidePresses=0
+    private var cyclePresses=0
+    private val colors=intArrayOf(Color.rgb(105,255,206),Color.WHITE,Color.RED,Color.YELLOW,Color.CYAN,Color.MAGENTA)
+    private val styles=listOf("十字","圆点","圈点","分离十字","圆环十字")
+    private fun trackPointer(v:PointerShape){
+        val hx=store.prefs.getFloat("hx",.12f)
+        val hy=store.prefs.getFloat("hy",.08f)
+        v.post(object:Runnable{
+            override fun run(){
+                if(v!==pointer || !visible || draft!=null)return
+                val s=Channel.status
+                val pos=s?.optJSONObject("pointer")
+                v.visibility=if(pos!=null && s.optBoolean("grabbed"))View.VISIBLE else View.INVISIBLE
+                if(pos!=null){
+                    v.translationX=pos.optDouble("x").toFloat()*dimensions.x-v.width*hx
+                    v.translationY=pos.optDouble("y").toFloat()*dimensions.y-v.height*hy
+                }
+                v.postOnAnimation(this)
+            }
+        })
+    }
     private var lastChange = 0L
     private val dimensions = Point()
 
@@ -96,6 +126,20 @@ class OverlayService : Service() {
                 }
                 if (draft == null) {
                     val s = Channel.status
+                    shown?.text=telemetry()
+                    if(s?.optBoolean("active")==true){
+                        if(generation!=Channel.generation){generation=Channel.generation;hidePresses=0;cyclePresses=0}
+                        val cycles=s.optInt("cycle")
+                        if(cycles>cyclePresses){
+                            cyclePresses=cycles
+                            store.switch(pkg);channel();toast(store.name(pkg))
+                        }
+                        val presses=s.optInt("hide")
+                        if(presses>hidePresses){
+                            if((presses-hidePresses)%2!=0)hidden=!hidden
+                            hidePresses=presses;render(false)
+                        }
+                    }
                     val state = when {
                         paused -> "暂停"
                         s == null -> "离线"
@@ -133,6 +177,11 @@ class OverlayService : Service() {
     private fun showSession() {
         visible = true
         wm.defaultDisplay.getRealSize(dimensions)
+        style=store.prefs.getInt("style:$pkg",0)
+        hue=store.prefs.getInt("hue:$pkg",0)
+        reticleSize=store.prefs.getInt("reticleSize:$pkg",26)
+        hidden=store.prefs.getBoolean("hidden:$pkg",false)
+        showStats=store.prefs.getBoolean("stats:$pkg",false)
         useMarker = store.prefs.getBoolean("marker:$pkg", true)
         opacity = store.prefs.getInt("opacity:$pkg", 65)
         size = store.prefs.getInt("size:$pkg", 46)
@@ -143,11 +192,16 @@ class OverlayService : Service() {
     private fun channel() {
         if (!visible || paused || draft != null) { Channel.load(null); return }
         val profile = store.read(pkg).put("width", dimensions.x).put("height", dimensions.y)
+        val config=profile.optJSONObject("tuning")?:JSONObject().also{profile.put("tuning",it)}
+        val pads=JSONArray()
+        for((key,value)in store.prefs.all)if(key.startsWith("controller:")&&value is String&&pads.length()<16)pads.put(JSONObject(value))
+        if(pads.length()>0)config.put("calibrations",pads)
         Channel.load(profile.toString())
     }
     private fun remove(view: View?) { if (view != null) runCatching { wm.removeViewImmediate(view) } }
     private fun hide() {
         visible = false
+        pointer=null;shown=null
         draft = null
         lastState = ""
         Channel.load(null)
@@ -188,6 +242,11 @@ class OverlayService : Service() {
                     }
                 }
                 MotionEvent.ACTION_UP -> if (moving) {
+                    if (e.rawY>dimensions.y-dp(90)) {
+                        paused=!paused;channel()
+                        p.x=dx;p.y=dy;wm.updateViewLayout(handle,p)
+                        toast(if(paused)"映射已暂停" else "映射已恢复")
+                    }
                     store.prefs.edit().putInt("x", p.x).putInt("y", p.y).apply()
                     handle.isPressed = false
                 }
@@ -202,17 +261,30 @@ class OverlayService : Service() {
         remove(layer)
         val screen = FrameLayout(this)
         layer = screen
+        pointer=null;shown=null
         if (edit) screen.setBackgroundColor(0x42081620)
         if (useMarker && !paused && (edit || lastState == "视角")) {
-            screen.addView(label("＋", 26, Color.rgb(105,255,206), true).apply { gravity = Gravity.CENTER },
-                FrameLayout.LayoutParams(dp(52),dp(52),Gravity.CENTER))
+            screen.addView(Reticle(this,style,colors[hue]),FrameLayout.LayoutParams(dp(reticleSize),dp(reticleSize),Gravity.CENTER))
         }
         val profile = draft ?: store.read(pkg)
         val keys = profile.getJSONArray("bindings")
-        if (edit || (!paused && opacity > 0 && lastState != "F10")) {
+        if (edit || (!hidden && !paused && opacity > 0 && lastState != "F10")) {
             for (i in 0 until keys.length()) marker(screen, keys.getJSONObject(i), i, edit)
         }
         if (edit) toolbar(screen)
+        else if(!paused){
+            if(showStats){
+                val hud=label(telemetry(),11,Color.WHITE,true).apply{background=round(ink,8)}
+                shown=hud
+                screen.addView(hud,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=dp(28)})
+            }
+            if(profile.optJSONObject("tuning")?.optBoolean("cursor")==true){
+                val v=PointerShape(this,readCursor())
+                val d=dp(store.prefs.getInt("pointerSize",32))
+                screen.addView(v,FrameLayout.LayoutParams(d,d))
+                pointer=v;trackPointer(v)
+            }
+        }
         wm.addView(screen, params(edit))
     }
     private fun marker(screen: FrameLayout, b: JSONObject, i: Int, edit: Boolean) {
@@ -242,6 +314,11 @@ class OverlayService : Service() {
                         val oldX=at.getDouble("x")
                         val oldY=at.getDouble("y")
                         at.put("x", x.toDouble()).put("y", y.toDouble())
+                        val points=b.getJSONObject("action").optJSONArray("points")
+                        if(points!=null)for(n in 0 until points.length()){
+                            val q=points.getJSONObject(n)
+                            q.put("x",(q.getDouble("x")+x-oldX).coerceIn(0.0,1.0)).put("y",(q.getDouble("y")+y-oldY).coerceIn(0.0,1.0))
+                        }
                         val steps=b.getJSONObject("action").optJSONArray("steps")
                         if (steps!=null) for (n in 0 until steps.length()) {
                             val step=steps.getJSONObject(n)
@@ -269,23 +346,45 @@ class OverlayService : Service() {
         add("保存") {
             runCatching {
                 store.save(pkg, requireNotNull(draft))
-                store.prefs.edit().putBoolean("marker:$pkg",useMarker).putInt("size:$pkg",size).putInt("opacity:$pkg",opacity).apply()
+                store.prefs.edit().putBoolean("marker:$pkg",useMarker).putInt("size:$pkg",size).putInt("opacity:$pkg",opacity)
+                    .putInt("style:$pkg",style).putInt("hue:$pkg",hue).putInt("reticleSize:$pkg",reticleSize)
+                    .putBoolean("hidden:$pkg",hidden).putBoolean("stats:$pkg",showStats).apply()
                 hide();showSession()
             }.onFailure { toast(it.message ?: "保存失败") }
         }
         add("取消") { hide();showSession() }
-        add("＋ 键位") { editKey(screen,-1,Layouts.binding("hold",18,.5,.5)) }
+        add("＋ 键位") {
+            val box=panel(screen)
+            box.item(label("选择动作",18,ink,true))
+            val keys=requireNotNull(draft).getJSONArray("bindings")
+            val taken=(0 until keys.length()).map{keys.getJSONObject(it).getInt("key")}
+            fun button(i:Int)=btn(Layouts.titles[i]){
+                val kind=Layouts.kinds[i]
+                val code=when(kind){"pad"->17;"sight"->41;"fire"->272;"hero"->273;"stick"->304;else-> (16..200).first{it!=68 && it !in taken}}
+                editKey(screen,-1,Layouts.binding(kind,code,.5,.5))
+            }
+            for(i in Layouts.kinds.indices step 2)box.row(button(i),button(i+1))
+            box.item(btn("返回"){render(true)})
+        }
+        add("手绘轨迹"){recordPath(screen,false)}
+        add("顺序点选"){recordPath(screen,true)}
+        add("快捷设置"){shortcuts(screen)}
         add("显示") {
             val box=panel(screen)
             slider(box,"透明度",0,100,opacity){opacity=it}
             slider(box,"标记尺寸",30,82,size){size=it}
+            slider(box,"准星大小",8,72,reticleSize){reticleSize=it}
+            box.row(btn(styles[style]){style=(style+1)%styles.size;render(true)},btn("切换颜色"){hue=(hue+1)%colors.size;render(true)})
+            box.item(CheckBox(this).apply{text="游戏时隐藏键位";isChecked=hidden;setOnCheckedChangeListener{_,v->hidden=v}})
+            box.item(CheckBox(this).apply{text="显示电池、网络和输入统计";isChecked=showStats;setOnCheckedChangeListener{_,v->showStats=v}})
             box.item(btn("准星 · "+if(useMarker)"开启" else "关闭") { useMarker=!useMarker;render(true) })
             box.item(btn("返回",true){render(true)})
         }
-        add("布局 ${store.slot(pkg)+1} / 3") {
+        add("切换 · ${store.name(pkg)}") {
             val box=panel(screen)
             box.item(label("切换将放弃未保存的编辑",16,ink,true))
-            box.row(btn("返回"){render(true)},btn("切换",true){store.switch(pkg);hide();showSession()})
+            for(id in store.slots(pkg))box.item(btn(store.name(pkg,id),id==store.slot(pkg)){store.select(pkg,id);hide();showSession()})
+            box.item(btn("返回"){render(true)})
         }
         add("诊断") {
             val box=panel(screen)
@@ -335,6 +434,34 @@ class OverlayService : Service() {
             setSelection(Layouts.kinds.indexOf(kind))
         }
         box.item(spinner)
+        val opt=b.optJSONObject("params")?:JSONObject().also{b.put("params",it)}
+        fun toggle(title:String,target:JSONObject,field:String){
+            box.item(CheckBox(this).apply{text=title;isChecked=target.optBoolean(field);setOnCheckedChangeListener{_,v->target.put(field,v)}})
+        }
+        if(kind=="order")toggle("一次执行全部点，关闭后逐点推进",a,"all")
+        if(kind=="look")toggle("环形选择投掷物",a,"ring")
+        if(kind=="cast"){
+            box.item(label("施法方向",13))
+            box.item(Spinner(this).apply{
+                adapter=ArrayAdapter(this@OverlayService,android.R.layout.simple_spinner_dropdown_item,listOf("鼠标","左摇杆","右摇杆","无方向立即施放"))
+                setSelection(opt.optInt("direction"))
+                onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                    override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long){opt.put("direction",pos)}
+                    override fun onNothingSelected(p:AdapterView<*>?){}
+                }
+            })
+            val target=a.getJSONObject("target")
+            for(field in listOf("x","y"))slider(box,"取消区域 $field %",0,100,(target.getDouble(field)*100).toInt()){target.put(field,it/100.0)}
+            number(box,"取消键扫描码",a,"cancel")
+        }
+        if(kind in listOf("hold","tap","repeat")) slider(box,"随机落点半径 ‰",0,100,(opt.optDouble("random",0.0)*1000).toInt()){opt.put("random",it/1000.0)}
+        if(kind=="repeat")slider(box,"次数 · 0 表示按住循环",0,100,opt.optInt("burst")){opt.put("burst",it)}
+        if(kind=="sight"){
+            box.item(btn("拖画视角范围"){
+                drawBounds(screen){bounds->opt.put("bounds",bounds);editKey(screen,index,b)}
+            })
+            if(opt.has("bounds"))box.item(btn("恢复半径边界"){opt.remove("bounds");editKey(screen,index,b)})
+        }
         box.item(label("Linux 扫描码 · 聚焦下方后可按外接键盘录入",12,muted))
         val key=EditText(this).apply {
             inputType=android.text.InputType.TYPE_CLASS_NUMBER
@@ -346,7 +473,11 @@ class OverlayService : Service() {
                 } else false
             }
         }
+        key.setOnLongClickListener{key.text.clear();true}
         box.item(key)
+        box.item(label("修饰键扫描码 · 多个用空格分开",12,muted))
+        val mods=EditText(this).apply{setSingleLine();setText(b.optJSONArray("modifiers")?.join(" ").orEmpty())}
+        box.item(mods)
         fun numeric(field:String,title:String,scale:Int,lo:Int,hi:Int) {
             if (a.has(field)) slider(box,title,lo,hi,(a.getDouble(field)*scale).toInt()) {
                 if(scale==1) a.put(field,it) else a.put(field,it.toDouble()/scale)
@@ -358,7 +489,7 @@ class OverlayService : Service() {
         numeric("accel","加速度 × 100",100,0,400)
         numeric("dead","死区 × 100",100,0,90)
         numeric("radius","半径 %",100,1,45)
-        numeric("idle","空闲抬指 ms",1,10,600)
+        numeric("idle","空闲抬指 ms · 0 关闭",0,10,600)
         numeric("ms","按住 ms",1,1,1500)
         numeric("interval","连点间隔 ms",1,1,1000)
         if(kind=="stick") {
@@ -375,6 +506,9 @@ class OverlayService : Service() {
         }
         if(kind=="macro") {
             val steps=a.getJSONArray("steps")
+            box.item(btn("编辑宏指令 · ${steps.length()} 步",true){
+                macroEditor(screen,steps){editKey(screen,index,b)}
+            })
             box.item(CheckBox(this).apply {
                 text="按住循环"
                 isChecked=a.optBoolean("repeat")
@@ -384,6 +518,16 @@ class OverlayService : Service() {
                 val step=steps.getJSONObject(n)
                 if (step.has("ms")) slider(box,"第 ${n+1} 步 · ms",1,2000,step.getInt("ms")) { step.put("ms",it) }
             }
+        }
+        if(kind=="fire"){
+            slider(box,"开火连点时长 ms · 0 为按住",0,500,opt.optInt("fire_ms")){opt.put("fire_ms",it)}
+            slider(box,"开火间隔 ms",0,500,opt.optInt("fire_gap")){opt.put("fire_gap",it)}
+            number(box,"压枪修饰键 · 0 自动",opt,"recoil_key")
+            val speeds=EditText(this).apply{hint="分段速度 -100 到 100";setText(a.getJSONArray("recoil").join(" "))}
+            box.item(speeds)
+            box.item(btn("使用分段速度（每段 50 ms）"){
+                runCatching{val values=parseNumbers(speeds.text.toString());require(values.all{it in -100..100});a.put("recoil",JSONArray(values));toast("已应用分段参数")}.onFailure{toast("速度应为 -100 至 100 的整数")}
+            })
         }
         if(kind=="fire") slider(box,"上下拖动 · 每段 50 ms",-100,100,a.getJSONArray("recoil").optInt(0,0)) { value ->
             a.put("recoil",org.json.JSONArray(List(40){ value }))
@@ -397,6 +541,7 @@ class OverlayService : Service() {
                     val at=b.getJSONObject("at")
                     Layouts.binding(newType,k,at.getDouble("x"),at.getDouble("y"))
                 }
+                next.put("modifiers",JSONArray(parseNumbers(mods.text.toString())))
                 if (newType=="pad") next.getJSONObject("action").getJSONArray("keys").put(0,k)
                 val trial=JSONObject(requireNotNull(draft).toString())
                 val keys=trial.getJSONArray("bindings")
@@ -407,6 +552,196 @@ class OverlayService : Service() {
                 render(true)
             }.onFailure { toast(it.message ?: "参数不正确") }
         })
+        if(index>=0) box.item(btn("复制并改键"){editKey(screen,-1,JSONObject(b.toString()))})
         if(index>=0)box.item(btn("删除键位"){list.remove(index);render(true)})
+    }
+    private fun parseNumbers(text:String)=text.trim().split(' ', ',', '，','\n','\t').filter{it.isNotBlank()}.map{it.toInt()}
+
+    private fun number(box:LinearLayout,caption:String,target:JSONObject,field:String){
+        box.item(label(caption,13,muted))
+        val key=EditText(this).apply{
+            inputType=android.text.InputType.TYPE_CLASS_NUMBER
+            setText(target.optInt(field).toString())
+            setOnLongClickListener{text.clear();true}
+            setOnKeyListener{_,code,event->
+                if(event.deviceId>0&&event.scanCode>0&&code!=KeyEvent.KEYCODE_BACK){
+                    if(event.action==KeyEvent.ACTION_DOWN)setText(event.scanCode.toString())
+                    true
+                }else false
+            }
+            addTextChangedListener(object:android.text.TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
+                override fun afterTextChanged(s:android.text.Editable?){target.put(field,s.toString().toIntOrNull()?:0)}
+            })
+        }
+        box.item(key)
+    }
+    private fun shortcuts(screen:FrameLayout){
+        val box=panel(screen)
+        val config=requireNotNull(draft)
+        val data=JSONObject(config.optJSONObject("tuning")?.toString()?:"{}")
+        box.item(label("快捷设置",19,ink,true))
+        box.item(label("焦点移入后按外接键盘录入，长按清除。0 代表关闭，F10 由系统保留。",13,muted))
+        val toggles=listOf("cursor" to "使用自定义鼠标光标","stop_at_edge" to "视角到达边界时停止","quick_turn" to "快速拨动两次右摇杆转身")
+        for((name,title)in toggles)box.item(CheckBox(this).apply{
+            text=title
+            isChecked=data.optBoolean(name)
+            setOnCheckedChangeListener{_,v->data.put(name,v)}
+        })
+        slider(box,"光标速度 %",10,400,data.optInt("cursor_speed",100)){data.put("cursor_speed",it)}
+        slider(box,"精瞄速度 %",1,100,data.optInt("precision_percent",40)){data.put("precision_percent",it)}
+        if(!data.has("precision_percent"))data.put("precision_percent",40)
+        for((field,title)in listOf("walk" to "按住步行","sprint" to "按住快跑","precision" to "按住精瞄",
+            "zoom_key" to "按住并滚动滚轮缩放","layout_key" to "切换布局","hide_key" to "隐藏或显示键位"))number(box,title,data,field)
+        box.row(btn("取消"){render(true)},btn("应用",true){config.put("tuning",data);render(true)})
+    }
+
+    private fun drawBounds(screen:FrameLayout,done:(JSONArray)->Unit) {
+        val shade=FrameLayout(this).apply{setBackgroundColor(0x55000000);isClickable=true}
+        val region=View(this).apply{background=round(0x3341FFA0,4).apply{setStroke(dp(2),mint)}}
+        shade.addView(region,FrameLayout.LayoutParams(0,0))
+        shade.addView(btn("拖动绘制包含视角中心的矩形 · 点此取消"){render(true)},
+            FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=dp(28)})
+        var x=0f;var y=0f
+        shade.setOnTouchListener{_,ev->
+            if(ev.actionMasked==MotionEvent.ACTION_DOWN){x=ev.x;y=ev.y}
+            val l=minOf(x,ev.x).toInt();val t=minOf(y,ev.y).toInt()
+            val w=abs(x-ev.x).toInt();val h=abs(y-ev.y).toInt()
+            region.layoutParams=FrameLayout.LayoutParams(w,h).apply{leftMargin=l;topMargin=t}
+            if(ev.actionMasked==MotionEvent.ACTION_UP&&w>dp(30)&&h>dp(30)){
+                val width=shade.width.toDouble();val height=shade.height.toDouble()
+                shade.removeAllViews()
+                screen.removeView(shade)
+                done(JSONArray(listOf(l/width,t/height,(l+w)/width,(t+h)/height)))
+            }
+            true
+        }
+        screen.addView(shade,FrameLayout.LayoutParams(-1,-1))
+    }
+    private fun recordPath(screen:FrameLayout,order:Boolean){
+        val points=mutableListOf<JSONObject>()
+        val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{
+            color=mint;strokeWidth=dp(3).toFloat()
+        }
+        val draw=object:View(this){
+            override fun onDraw(canvas:android.graphics.Canvas){
+                var lastX=0f;var lastY=0f
+                for((i,p)in points.withIndex()){
+                    val x=p.getDouble("x").toFloat()*width;val y=p.getDouble("y").toFloat()*height
+                    if(i>0&&!order)canvas.drawLine(lastX,lastY,x,y,paint)
+                    canvas.drawCircle(x,y,dp(if(order)9 else 3).toFloat(),paint)
+                    lastX=x;lastY=y
+                }
+            }
+            override fun onTouchEvent(e:MotionEvent):Boolean{
+                if(e.actionMasked==MotionEvent.ACTION_DOWN&&!order)points.clear()
+                if(e.actionMasked==MotionEvent.ACTION_DOWN||(!order&&e.actionMasked==MotionEvent.ACTION_MOVE)){
+                    val x=(e.x/width).toDouble().coerceIn(0.0,1.0)
+                    val y=(e.y/height).toDouble().coerceIn(0.0,1.0)
+                    val prev=points.lastOrNull()
+                    if(points.size<(if(order)64 else 180) && (order||prev==null||
+                        kotlin.math.hypot(x-prev.getDouble("x"),y-prev.getDouble("y"))>.006)){
+                        points.add(Layouts.point(x,y));invalidate()
+                    }
+                }
+                return true
+            }
+        }
+        draw.setBackgroundColor(0x55000000)
+        screen.addView(draw,FrameLayout.LayoutParams(-1,-1))
+        val strip=LinearLayout(this)
+        strip.addView(btn("取消"){render(true)})
+        strip.addView(btn("撤销"){if(points.isNotEmpty())points.removeAt(points.lastIndex);draw.invalidate()})
+        strip.addView(btn(if(order)"完成点选" else "完成轨迹",true){
+            if(points.size<2){toast("至少需要两个位置");return@btn}
+            val first=points.first()
+            val b=Layouts.binding(if(order)"order" else "macro",18,first.getDouble("x"),first.getDouble("y"))
+            val a=b.getJSONObject("action")
+            if(order)a.put("points",JSONArray(points))
+            else{
+                val steps=JSONArray().put(JSONObject().put("op","down").put("at",first).put("finger",0))
+                for(pt in points.drop(1))steps.put(JSONObject().put("op","slide").put("finger",0).put("to",pt).put("ms",max(2,350/(points.size-1))))
+                steps.put(JSONObject().put("op","up").put("finger",0))
+                a.put("steps",steps)
+            }
+            editKey(screen,-1,b)
+        })
+        screen.addView(strip,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=dp(30)})
+    }
+
+    private fun macroEditor(screen:FrameLayout,steps:JSONArray,finish:()->Unit){
+        val box=panel(screen)
+        box.item(label("宏指令",19,ink,true))
+        box.item(label("点击步骤可修改参数或移动位置。触点编号 0–9，坐标为屏幕百分比。",13,muted))
+        val names=linkedMapOf("down" to "按下","up" to "抬起","slide" to "滑动","pair_slide" to "双指滑动",
+            "wait" to "等待","key_down" to "按下映射键","key_up" to "松开映射键","restore" to "恢复物理按键",
+            "release" to "等待触发键松开","mode" to "切换射击模式","loop" to "循环开始","end_loop" to "循环结束")
+        val list=stack()
+        box.item(list)
+        lateinit var refresh:()->Unit
+        fun editStep(n:Int,initial:JSONObject){
+            val row=panel(screen)
+            val item=JSONObject(initial.toString())
+            val type=item.getString("op")
+            row.item(label(names[type]?:type,18,ink,true))
+            if(type in listOf("down","slide","up"))number(row,"触点编号",item,"finger")
+            if(type=="pair_slide"){number(row,"第一指",item,"first");number(row,"第二指",item,"second")}
+            if(type=="key_down"||type=="key_up")number(row,"已绑定的非宏键扫描码",item,"key")
+            if(type=="loop")number(row,"循环次数 1–999",item,"count")
+            if(type in listOf("wait","slide","pair_slide"))number(row,"时长 ms",item,"ms")
+            if(type=="mode")row.item(CheckBox(this).apply{
+                text="进入射击模式，取消勾选表示退出";isChecked=item.optBoolean("locked")
+                setOnCheckedChangeListener{_,v->item.put("locked",v)}
+            })
+            for(name in listOf("at","to","other")){
+                val pt=item.optJSONObject(name)?:continue
+                for(axis in listOf("x","y"))slider(row,"$name · $axis %",0,100,(100*pt.optDouble(axis,.5)).toInt()){pt.put(axis,it/100.0)}
+            }
+            fun back(){screen.removeView(row.parent.parent as View);refresh()}
+            if(n<steps.length()){
+                fun swap(index:Int){
+                    if(index in 0 until steps.length()){
+                        val tmp=steps.getJSONObject(index);steps.put(index,item);steps.put(n,tmp);back()
+                    }
+                }
+                row.row(btn("上移"){swap(n-1)},btn("下移"){swap(n+1)},btn("删除"){steps.remove(n);back()})
+            }
+            row.row(btn("取消"){back()},btn("应用",true){steps.put(n,item);back()})
+        }
+        refresh={
+            list.removeAllViews()
+            for(i in 0 until steps.length()){
+                val s=steps.getJSONObject(i)
+                val op=s.getString("op")
+                val extra=when {
+                    s.has("ms")->"  ${s.getInt("ms")} ms"
+                    s.has("finger")->"  #${s.getInt("finger")}"
+                    s.has("key")->"  ${s.getInt("key")}"
+                    s.has("count")->"  × ${s.getInt("count")}"
+                    else->""
+                }
+                list.item(btn("${i+1}   ${names[op]}$extra"){editStep(i,s)})
+            }
+        }
+        val picker=Spinner(this).apply{adapter=ArrayAdapter(this@OverlayService,android.R.layout.simple_spinner_dropdown_item,names.values.toList())}
+        box.item(picker)
+        box.row(btn("添加步骤"){
+            if(steps.length()>=256){toast("最多 256 步");return@btn}
+            val op=names.keys.elementAt(picker.selectedItemPosition)
+            val item=JSONObject().put("op",op)
+            when(op){
+                "down"->item.put("finger",0).put("at",Layouts.point(.5,.5))
+                "up"->item.put("finger",0)
+                "slide"->item.put("finger",0).put("ms",150).put("to",Layouts.point(.6,.5))
+                "pair_slide"->item.put("first",0).put("second",1).put("ms",180).put("to",Layouts.point(.3,.5)).put("other",Layouts.point(.7,.5))
+                "wait"->item.put("ms",80)
+                "key_down","key_up"->item.put("key",57)
+                "mode"->item.put("locked",true)
+                "loop"->item.put("count",2)
+            }
+            editStep(steps.length(),item)
+        },btn("完成",true){finish()})
+        refresh()
     }
 }

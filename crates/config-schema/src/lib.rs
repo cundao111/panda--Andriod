@@ -5,6 +5,43 @@ pub const MAX_BYTES: usize = 256 * 1024;
 pub const MAX_BINDINGS: usize = 128;
 pub const STEPS: usize = 256;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tuning {
+    pub walk: u16,
+    pub sprint: u16,
+    pub precision: u16,
+    pub precision_percent: u8,
+    pub layout_key: u16,
+    pub hide_key: u16,
+    pub zoom_key: u16,
+    pub stop_at_edge: bool,
+    pub quick_turn: bool,
+    pub cursor: bool,
+    pub cursor_speed: u16,
+    pub calibrations: Vec<Calibration>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Calibration {
+    pub vendor: u16,
+    pub product: u16,
+    pub center: [f32; 4],
+    pub span: [f32; 4],
+    #[serde(default)]
+    pub buttons: Vec<[u16; 2]>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    pub random: f32,
+    pub burst: u16,
+    pub direction: u8,
+    pub fire_ms: u32,
+    pub fire_gap: u32,
+    pub recoil_key: u16,
+    pub bounds: Option<[f32; 4]>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -14,6 +51,8 @@ pub struct Profile {
     pub height: u32,
     #[serde(default)]
     pub rotation: u8,
+    #[serde(default)]
+    pub tuning: Tuning,
     pub bindings: Vec<Binding>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,12 +62,28 @@ pub struct Binding {
     pub at: Point,
     #[serde(default)]
     pub modifiers: Vec<u16>,
+    #[serde(default)]
+    pub params: Options,
     pub action: Action,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Hold,
+    Order {
+        points: Vec<Point>,
+        ms: u32,
+        interval: u32,
+        all: bool,
+    },
+    Look {
+        radius: f32,
+        ring: bool,
+    },
+    Menu,
+    Hero {
+        radius: f32,
+    },
     Tap {
         ms: u32,
     },
@@ -97,6 +152,20 @@ pub enum Step {
         ms: u32,
     },
     Release,
+    KeyDown {
+        key: u16,
+    },
+    KeyUp {
+        key: u16,
+    },
+    Restore,
+    Mode {
+        locked: bool,
+    },
+    Loop {
+        count: u16,
+    },
+    EndLoop,
 }
 fn duration(n: u32) -> bool {
     (1..=60000).contains(&n)
@@ -114,6 +183,8 @@ fn validate_steps(steps: &[Step], repeat: bool) -> bool {
     let mut active = [false; CONTACTS];
     let mut timed = false;
     let mut release = false;
+    let mut in_loop = false;
+    let mut held = [false; KEYS];
     for s in steps {
         match *s {
             Step::Down { finger, at }
@@ -145,11 +216,26 @@ fn validate_steps(steps: &[Step], repeat: bool) -> bool {
             {
                 timed = true
             }
-            Step::Release if !repeat && !release => release = true,
+            Step::Release if !repeat && !release && !in_loop => release = true,
+            Step::KeyDown { key: k } if key(k) && !held[k as usize] => held[k as usize] = true,
+            Step::KeyUp { key: k } if key(k) && held[k as usize] => held[k as usize] = false,
+            Step::Restore => held.fill(false),
+            Step::Mode { .. } => (),
+            Step::Loop { count }
+                if !in_loop
+                    && (1..=999).contains(&count)
+                    && !active.contains(&true)
+                    && !held.contains(&true) =>
+            {
+                in_loop = true
+            }
+            Step::EndLoop if in_loop && !active.contains(&true) && !held.contains(&true) => {
+                in_loop = false
+            }
             _ => return false,
         }
     }
-    timed && !active.contains(&true)
+    (timed || !repeat) && !active.contains(&true) && !held.contains(&true) && !in_loop
 }
 impl Profile {
     pub fn parse(data: &str) -> Result<Self, String> {
@@ -187,13 +273,72 @@ impl Profile {
         {
             return Err("每套布局只能有一个视角开关".into());
         }
+        let t = &self.tuning;
+        let shortcuts = [t.layout_key, t.hide_key, t.zoom_key];
+        if shortcuts
+            .iter()
+            .enumerate()
+            .any(|(i, k)| *k != 0 && (!key(*k) || shortcuts[..i].contains(k)))
+            || [t.walk, t.sprint, t.precision]
+                .iter()
+                .any(|k| *k != 0 && !key(*k))
+            || t.precision_percent > 100
+            || t.cursor_speed > 500
+            || t.calibrations.len() > 16
+        {
+            return Err("无效的快捷键或速度设置".into());
+        }
+        for c in &t.calibrations {
+            if !c.center.iter().all(|v| (-1.0..=1.0).contains(v))
+                || !c.span.iter().all(|v| (0.1..=2.0).contains(v))
+                || c.buttons.len() > 64
+                || c.buttons.iter().any(|[a, b]| !key(*a) || !key(*b))
+            {
+                return Err("手柄校准数据无效".into());
+            }
+        }
         for (i, b) in self.bindings.iter().enumerate() {
+            let opt = &b.params;
+            if b.key == t.layout_key
+                || b.key == t.hide_key
+                || opt.burst > 999
+                || opt.direction > 3
+                || !(0.0..=0.3).contains(&opt.random)
+                || opt.fire_ms > 60000
+                || opt.fire_gap > 60000
+                || (opt.recoil_key != 0 && !key(opt.recoil_key))
+                || opt.bounds.is_some_and(|[l, u, r, d]| {
+                    !(0.0 <= l
+                        && l < b.at.x
+                        && b.at.x < r
+                        && r <= 1.0
+                        && 0.0 <= u
+                        && u < b.at.y
+                        && b.at.y < d
+                        && d <= 1.0)
+                })
+            {
+                return Err(format!("第 {} 项的快捷键、范围或参数无效", i + 1));
+            }
             let valid = b.at.valid()
                 && key(b.key)
                 && b.modifiers.len() <= 4
                 && b.modifiers.iter().all(|k| key(*k) && *k != b.key)
                 && match &b.action {
-                    Action::Hold | Action::Cursor => true,
+                    Action::Hold | Action::Cursor | Action::Menu => true,
+                    Action::Look { radius: r, .. } | Action::Hero { radius: r } => radius(*r),
+                    Action::Order {
+                        points,
+                        ms,
+                        interval,
+                        ..
+                    } => {
+                        !points.is_empty()
+                            && points.len() <= 64
+                            && points.iter().all(|p| p.valid())
+                            && duration(*ms)
+                            && duration(*interval)
+                    }
                     Action::Tap { ms } => duration(*ms),
                     Action::Repeat { ms, interval } => duration(*ms) && duration(*interval),
                     Action::Pad { keys, radius: r } => {
@@ -224,7 +369,7 @@ impl Profile {
                             && (0.0..=100.).contains(dead)
                             && (0.0..=0.99).contains(smooth)
                             && (0.0..=10.).contains(accel)
-                            && duration(*idle)
+                            && *idle <= 60000
                     }
                     Action::Cast {
                         cancel,
@@ -234,7 +379,20 @@ impl Profile {
                     Action::Fire { recoil } => {
                         recoil.len() <= 600 && recoil.iter().all(|v| (-100..=100).contains(v))
                     }
-                    Action::Macro { steps, repeat } => validate_steps(steps, *repeat),
+                    Action::Macro { steps, repeat } => {
+                        validate_steps(steps, *repeat)
+                            && steps.iter().all(|step| match step {
+                                Step::KeyDown { key: k } => {
+                                    self.bindings.iter().any(|a| {
+                                        a.key == *k && !matches!(a.action, Action::Macro { .. })
+                                    }) && !self.bindings.iter().any(|a| {
+                                        matches!(a.action, Action::Macro { .. })
+                                            && (a.key == *k || a.modifiers.contains(k))
+                                    })
+                                }
+                                _ => true,
+                            })
+                    }
                 };
             if self.bindings[..i].iter().any(|old| {
                 old.key == b.key

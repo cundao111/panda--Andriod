@@ -88,6 +88,7 @@ fn session(
     let mut seq = 0;
     let mut devices = Devices::default();
     let mut count = 0u64;
+    let mut peak = 0u64;
     loop {
         let now = clock();
         if now - last > 2_500_000 {
@@ -112,10 +113,12 @@ fn session(
             .and_then(Engine::deadline)
             .map(|d| d.saturating_sub(now).div_ceil(1000).min(100) as i32)
             .unwrap_or(100);
-        let ready = devices.poll(stream.as_raw_fd(), engine.is_some(), wait, |event| {
+        let ready = devices.poll(stream.as_raw_fd(), engine.is_some(), wait, |event, id| {
             if let Some(e) = engine.as_mut() {
                 count += 1;
-                e.event(event, clock(), out)
+                let begin = clock();
+                e.device_event(event, id, begin, out);
+                peak = peak.max(clock() - begin);
             }
         })?;
         if let Some(e) = engine.as_mut() {
@@ -165,6 +168,10 @@ fn session(
             }
         }
         let reply = serde_json::json!({
+            "pointer":engine.as_ref().and_then(Engine::pointer),
+            "hide":engine.as_ref().map_or(0,|e|e.hide_presses),
+            "cycle":engine.as_ref().map_or(0,|e|e.layout_presses),
+            "peak_us":peak,
             "grabbed": devices.mouse_grabbed(), "seq":seq, "error":error,
             "devices":devices.len(), "denied":devices.denied, "backend":out.name(), "events":count,
             "active":engine.is_some(), "enabled":engine.as_ref().is_some_and(Engine::enabled),

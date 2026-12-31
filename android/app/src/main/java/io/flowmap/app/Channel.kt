@@ -17,13 +17,23 @@ object Channel {
     @Volatile private var proposed: String? = null
     @Volatile private var watching = false
     private var sent: String? = null
+    @Volatile var generation=0L
+        private set
+    private fun nextPoll() {
+        val delay = when {
+            proposed == null -> 650L
+            status?.optJSONObject("pointer")!=null -> 20L
+            else -> 140L
+        }
+        executor.schedule({ if(watching || socket!=null) sync(); nextPoll() }, delay,TimeUnit.MILLISECONDS)
+    }
     @Volatile var status: JSONObject? = null
         private set
     @Volatile var issue = ""
         private set
 
     init {
-        executor.scheduleWithFixedDelay({ if (watching || socket != null) sync() }, 0, 650, TimeUnit.MILLISECONDS)
+        nextPoll()
     }
 
     fun show() { watching = true; executor.execute { sync() } }
@@ -71,10 +81,10 @@ object Channel {
             check(response.getLong("seq") == sequence)
             if (response.optString("error").isNotEmpty()) {
                 issue = response.getString("error")
-                proposed = null
-                sent = null
+                if(proposed==requested) proposed = null
+                sent = requested
             } else {
-                if (op == "load") issue = ""
+                if (op == "load") {issue = "";generation++}
                 sent = requested
             }
             status = response

@@ -77,6 +77,9 @@ class MainActivity : Activity() {
             item(label("先激活，再授权悬浮窗和使用情况访问。进入游戏后轻触浮球编辑键位，长按浮球暂停。F10 可切换映射。", 14, muted))
             row(btn("测试布局") { manage(packageName) }, btn("结束映射") { stopMapping() })
         }
+        body.row(btn("手柄校准"){startActivity(Intent(this,CalibrationActivity::class.java))},
+            btn("光标管理"){startActivity(Intent(this,CursorActivity::class.java))})
+        body.item(label("FlowMap    0.2.0    ·    Android 7+",12,muted))
         Channel.show()
         if (store.prefs.getBoolean("rootAuto", false) && Channel.status == null) {
             handler.postDelayed({ if (Channel.status == null && !isFinishing) activation.root(false) }, 1200)
@@ -99,7 +102,7 @@ class MainActivity : Activity() {
             }
             if (info != null) row.addView(ImageView(this).apply { setImageDrawable(info.loadIcon(packageManager)) }, dp(40), dp(40))
             val title = info?.loadLabel(packageManager)?.toString() ?: pkg
-            row.addView(label("  $title\n  布局 ${store.slot(pkg)+1}", 14, ink, true).apply {
+            row.addView(label("  $title\n  ${store.name(pkg)}", 14, ink, true).apply {
                 setOnClickListener { manage(pkg) }
             }, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(btn("管理") { manage(pkg) })
@@ -171,20 +174,43 @@ class MainActivity : Activity() {
     }
     private fun manage(pkg: String) {
         editing = pkg
-        val entries = mutableListOf("切换到下一套布局", "编辑 JSON", "导入并替换", "导出当前布局", "恢复上次保存", "恢复默认键位")
+        val entries = mutableListOf("选择布局", "编辑 JSON", "导入并替换", "导出当前布局", "恢复上次保存", "恢复默认键位","新建布局","复制布局","重命名","删除当前布局","从剪贴板导入","分享配置")
         if (pkg != packageName) entries.add("从列表移除")
-        AlertDialog.Builder(this).setTitle("布局 ${store.slot(pkg)+1} / 3")
+        AlertDialog.Builder(this).setTitle(store.name(pkg)+"    ·    共 ${store.slots(pkg).size} 套")
             .setItems(entries.toTypedArray()) { _, i ->
                 runCatching {
                     when (i) {
-                        0 -> { store.switch(pkg); games(); manage(pkg) }
+                        0 -> {
+                            val ids=store.slots(pkg)
+                            AlertDialog.Builder(this).setTitle("选择布局")
+                                .setSingleChoiceItems(ids.map{store.name(pkg,it)}.toTypedArray(),ids.indexOf(store.slot(pkg))) { d,n ->
+                                    store.select(pkg,ids[n]);d.dismiss();games()
+                                }.show()
+                        }
                         1 -> editJson(pkg, store.read(pkg).toString(2))
                         2 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 10)
                         3 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
                             .putExtra(Intent.EXTRA_TITLE, "$pkg-${store.slot(pkg)+1}.json"), 11)
                         4 -> { store.restore(pkg); toast("已恢复") }
                         5 -> { store.save(pkg, Layouts.fresh(pkg)); toast("已恢复默认，可撤销") }
-                        6 -> { store.games = store.games - pkg; games() }
+                        6,7,8 -> {
+                            val name=EditText(this).apply { setSingleLine(); if(i!=6)setText(store.name(pkg)+if(i==7)" 副本" else "") }
+                            AlertDialog.Builder(this).setTitle(entries[i]).setView(name).setPositiveButton("确定"){_,_->
+                                runCatching {store.edit(pkg,name.text.toString().trim(),i==7,i==8);games()}
+                                    .onFailure{toast(it.message?:"操作失败")}
+                            }.setNegativeButton("取消",null).show()
+                        }
+                        9 -> AlertDialog.Builder(this).setMessage("确认删除「${store.name(pkg)}」？")
+                            .setPositiveButton("删除"){_,_->runCatching{store.delete(pkg);games()}.onFailure{toast(it.message?:"无法删除")}}
+                            .setNegativeButton("取消",null).show()
+                        10 -> {
+                            val text=getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
+                            require(!text.isNullOrBlank() && text.length<=262144){"剪贴板中没有可用的配置"}
+                            editJson(pkg,text)
+                        }
+                        11 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT,store.read(pkg).toString()),"分享布局"))
+                        12 -> { store.games = store.games - pkg; games() }
                     }
                 }.onFailure { toast(it.message ?: "操作失败") }
             }.show()
@@ -195,7 +221,7 @@ class MainActivity : Activity() {
             textSize = 13f
             setText(text)
         }
-        val dialog = AlertDialog.Builder(this).setTitle("校验并替换布局 ${store.slot(pkg)+1}")
+        val dialog = AlertDialog.Builder(this).setTitle("校验并替换 · ${store.name(pkg)}")
             .setView(editor).setNegativeButton("取消", null).setPositiveButton("保存", null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             runCatching {

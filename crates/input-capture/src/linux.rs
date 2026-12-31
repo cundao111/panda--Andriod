@@ -25,6 +25,7 @@ struct Node {
     path: PathBuf,
     file: File,
     inode: u64,
+    id: (u16, u16),
     decoder: Decoder,
     mouse: bool,
     grabbed: bool,
@@ -65,6 +66,10 @@ impl Node {
             file,
             path,
             inode,
+            id: (
+                u16::from_ne_bytes([id[2], id[3]]),
+                u16::from_ne_bytes([id[4], id[5]]),
+            ),
             decoder: Decoder::default(),
             mouse: mouse && !keyboard && !gamepad,
             grabbed: false,
@@ -207,10 +212,10 @@ impl Devices {
         control: RawFd,
         active: bool,
         ms: i32,
-        mut send: impl FnMut(Event),
+        mut send: impl FnMut(Event, (u16, u16)),
     ) -> io::Result<bool> {
         if self.dirty {
-            self.rescan(&mut send)
+            self.rescan(|event| send(event, (0, 0)))
         }
         let mut fds = [libc::pollfd {
             fd: -1,
@@ -243,21 +248,28 @@ impl Devices {
                 continue;
             }
             let Some(node) = n else { continue };
+            let id = node.id;
             if node
                 .read(|input| {
-                    send(Event {
-                        device: i as u8,
-                        input,
-                    })
+                    send(
+                        Event {
+                            device: i as u8,
+                            input,
+                        },
+                        id,
+                    )
                 })
                 .is_err()
             {
                 *n = None;
                 self.dirty = true;
-                send(Event {
-                    device: i as u8,
-                    input: Input::Gone,
-                });
+                send(
+                    Event {
+                        device: i as u8,
+                        input: Input::Gone,
+                    },
+                    id,
+                );
             }
         }
         Ok(fds[DEVICES + 1].revents != 0)

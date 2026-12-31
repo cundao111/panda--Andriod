@@ -160,13 +160,7 @@ class MainActivity : Activity() {
                 "Root · 框架注入", "Root · uinput", "启动时请求 Root · " + if (auto) "已开" else "未开")) { _, i ->
                 when (i) {
                     0 -> activation.shizuku()
-                    1 -> AlertDialog.Builder(this).setTitle("无线调试")
-                        .setMessage("请在开发者选项开启无线调试。在 Shizuku 中完成配对并启动服务，再回到流键选择 Shizuku 授权。也可用电脑运行配对脚本。")
-                        .setPositiveButton("开发者选项") { _, _ -> settings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) }
-                        .setNeutralButton("打开 Shizuku") { _, _ ->
-                            val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                            if (launch != null) startActivity(launch) else toast("尚未安装 Shizuku")
-                        }.show()
+                    1 -> if (Build.VERSION.SDK_INT>=30) startActivity(Intent(this,PairActivity::class.java)) else toast("无线配对需要 Android 11 及以上")
                     2 -> AlertDialog.Builder(this).setTitle("电脑激活")
                         .setMessage("安装 Android platform-tools 和 Python 3.9+。开启 USB 调试并允许电脑连接，运行源码包中的 python3 scripts/activate.py。无线模式参见 README。")
                         .setPositiveButton("知道了", null).show()

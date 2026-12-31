@@ -36,8 +36,10 @@ else
   task=assembleDebug
 fi
 gradle --no-daemon -p android ":app:$task" --stacktrace
-apk="dist/FlowMap-$variant.apk"
-cp "android/app/build/outputs/apk/$variant/app-$variant.apk" "$apk"
+for flavor in full legacy; do
+  apk="dist/FlowMap-$variant.apk"
+  if [[ "$flavor" == legacy ]]; then apk="dist/FlowMap-Android6-$variant.apk"; fi
+  cp "android/app/build/outputs/apk/$flavor/$variant/app-$flavor-$variant.apk" "$apk"
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
 python3 - "$apk" <<'PY'
 import sys,zipfile
@@ -48,5 +50,6 @@ with zipfile.ZipFile(sys.argv[1]) as z:
             assert z.read(f'lib/{arch}/{lib}').startswith(b'\x7fELF')
     assert not any('panda' in n.lower() for n in z.namelist())
 PY
+done
 cp scripts/activate.{py,cmd,command} dist/
-(cd dist && shasum -a 256 "FlowMap-$variant.apk" > SHA256SUMS)
+(cd dist && shasum -a 256 "FlowMap-$variant.apk" "FlowMap-Android6-$variant.apk" > SHA256SUMS)

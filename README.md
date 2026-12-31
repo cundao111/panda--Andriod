@@ -2,13 +2,13 @@
 
 面向 Android 的键鼠和手柄映射工程。包名 `io.flowmap.app`。Rust 负责输入、映射、定时宏、触点分配和守护会话，Kotlin 负责 Android 授权、窗口、设置和框架触摸适配。应用启动设备上已安装的游戏，无需复制游戏安装包。
 
-**状态**　首个工程版，功能和兼容性仍需真机验收。当前目录没有预构建 APK。本项目不依赖参考应用程序、签名、图标或在线服务。
+**状态**　首个工程版，功能和兼容性仍需真机验收。自动构建的 APK 位于 GitHub Actions 的运行产物中。本项目不依赖参考应用程序、签名、图标或在线服务。
 
 ## 通过 GitHub 生成 APK
 
 1. 解压源码包，在仓库根目录放置 `Cargo.toml`、`Cargo.lock`、`crates/`、`android/`、`examples/`、`scripts/` 和 `.github/workflows/android.yml`。请上传解压后的内容。macOS Finder 按 Command + Shift + . 显示隐藏文件。使用 GitHub Desktop 添加项目可避免遗漏工作流。
 2. 推送到自己的 GitHub 仓库。每次推送分支都会触发 **Actions → FlowMap Android APK**。如果未运行，请核对仓库已开启 Actions，工作流路径位于仓库根目录下。也可在默认分支手动点击 **Run workflow**，首次构建保持签名选项关闭。
-3. 等待绿色成功标记，从 **Artifacts** 下载 `FlowMap-Android-运行号` 并解压。安装 `FlowMap-debug.apk`，同目录附带校验文件和电脑激活脚本。工作流会验证签名、压缩包完整性和双 ABI 的四个原生文件。
+3. 等待绿色成功标记，从 **Artifacts** 下载 `FlowMap-Android-运行号` 并解压。Android 7.0 及以上安装 `FlowMap-debug.apk`，Android 6.0 安装 `FlowMap-Android6-debug.apk`，同目录附带校验文件和电脑激活脚本。工作流会验证签名、压缩包完整性和双 ABI 的四个原生文件。
 4. Debug 构建使用构建机自动生成的调试签名。不同运行的调试签名可能不同，无法直接覆盖时请先导出布局。需要长期更新请使用固定的自有发布签名。
 
 工作流使用 [GitHub Artifacts](https://docs.github.com/en/actions/tutorials/store-and-share-data) 交付，默认保留 14 天。没有自动发布 Release 或向外部服务器上传用户数据。
@@ -28,7 +28,7 @@
 
 ## 设备与首次启动
 
-目标 Android 6.0 起，支持 ARM64 和 ARMv7，建议先用 ARM64 真机。仅在自己有权操作的设备和允许外设映射的应用上使用。不同系统版本的输入权限、窗口遮挡和 SELinux 策略会影响可用性。
+完整版要求 Android 7.0 及以上。Android 6.0 兼容版仅提供电脑 ADB 与 Root 激活，不依赖 Shizuku。两版使用相同包名，支持 ARM64 和 ARMv7，建议先用 ARM64 真机。仅在自己有权操作的设备和允许外设映射的应用上使用。不同系统版本的输入权限、窗口遮挡和 SELinux 策略会影响可用性。
 
 1. 连接 USB OTG 或已配对的蓝牙键鼠、手柄。先打开流键，确认系统识别外设。
 2. 选择下列一种授权方式。守护端在线、成功读取外设、实际注入到目标是三个独立条件。

@@ -308,3 +308,215 @@ fn reservation_lasts_across_delay_and_is_returned() {
     e.clear(&mut out);
     assert_eq!(check(&out), 10);
 }
+
+fn sample(tuning: &str, bindings: &str) -> Result<Engine, String> {
+    Engine::new(Profile::parse(&format!(
+        r#"{{"version":1,"package":"test.app","width":1000,"height":1000,"tuning":{tuning},"bindings":[{bindings}]}}"#
+    ))?)
+}
+fn drain(e: &mut Engine, v: &mut Vec<Touch>) {
+    for _ in 0..1000 {
+        let Some(now) = e.deadline() else { return };
+        assert_ne!(now, u64::MAX, "unexpected wait for release");
+        e.tick(now, v)
+    }
+    panic!("expected finite program")
+}
+#[test]
+fn finite_burst_and_random_area() {
+    let mut e=sample("{}",r#"{"key":22,"at":{"x":0.5,"y":0.5},"params":{"burst":3,"random":0.02},"action":{"type":"repeat","ms":20,"interval":10}}"#).unwrap();
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(22, true), 0, &mut v);
+    send(&mut e, 0, Input::Key(22, false), 1, &mut v);
+    assert_eq!(e.deadline(), Some(20000));
+    drain(&mut e, &mut v);
+    assert_eq!(v.len(), 6);
+    assert_ne!(v[0].at, v[2].at);
+    for t in &v {
+        assert!((t.at.x - 0.5).hypot(t.at.y - 0.5) <= 0.02001)
+    }
+    assert_eq!(check(&v), 1)
+}
+#[test]
+fn order_one_at_a_time_or_play_entire_sequence() {
+    for all in [true, false] {
+        let mut e=sample("{}", &format!(r#"{{"key":22,"at":{{"x":0.2,"y":0.2}},"action":{{"type":"order","ms":5,"interval":5,"all":{all},"points":[{{"x":0.2,"y":0.2}},{{"x":0.9,"y":0.3}}]}}}}"#)).unwrap();
+        let mut v = vec![];
+        for t in [0, 50000] {
+            send(&mut e, 1, Input::Key(22, true), t, &mut v);
+            send(&mut e, 1, Input::Key(22, false), t + 1, &mut v);
+            drain(&mut e, &mut v);
+        }
+        assert_eq!(v.len(), if all { 8 } else { 4 });
+        assert_eq!((v[0].at.x, v[2].at.x), (0.2, 0.9));
+        assert_eq!(check(&v), 1)
+    }
+}
+#[test]
+fn walk_sprint_change_live_pad_without_releasing() {
+    let mut e=sample(r#"{"walk":42,"sprint":56}"#,r#"{"key":17,"at":{"x":0.5,"y":0.5},"action":{"type":"pad","keys":[17,30,31,32],"radius":0.2}}"#).unwrap();
+    let mut v = vec![];
+    for (k, p) in [(17, true), (42, true), (42, false), (56, true), (17, false)] {
+        send(&mut e, 1, Input::Key(k, p), 0, &mut v)
+    }
+    assert!(v[1].at.y > v[0].at.y && v[3].at.y < v[0].at.y);
+    assert_eq!(v[1].tracking, v[3].tracking);
+    assert_eq!(check(&v), 1);
+}
+const HOLD: &str = r#"{"key":57,"at":{"x":0.4,"y":0.2},"action":{"type":"hold"}}"#;
+fn key_task(steps: &str) -> Result<Engine, String> {
+    sample(
+        "{}",
+        &format!(
+            r#"{HOLD},{{"key":30,"at":{{"x":0.1,"y":0.1}},"action":{{"type":"macro","steps":[{steps}]}}}}"#
+        ),
+    )
+}
+#[test]
+fn macro_loop_restores_physical_hold_and_changes_mode() {
+    let mut e=key_task(r#"{"op":"mode","locked":true},{"op":"loop","count":3},{"op":"key_down","key":57},{"op":"wait","ms":10},{"op":"restore"},{"op":"end_loop"}"#).unwrap();
+    let mut v = vec![];
+    send(&mut e, 1, Input::Key(30, true), 0, &mut v);
+    assert!(e.locked());
+    drain(&mut e, &mut v);
+    assert_eq!(v.len(), 6);
+    send(&mut e, 1, Input::Key(30, false), 50000, &mut v);
+    send(&mut e, 2, Input::Key(57, true), 60000, &mut v);
+    send(&mut e, 1, Input::Key(30, true), 60001, &mut v);
+    drain(&mut e, &mut v);
+    assert_eq!(v.len(), 7);
+    send(&mut e, 2, Input::Gone, 100000, &mut v);
+    assert_eq!(check(&v), 1)
+}
+#[test]
+fn detaching_macro_source_clears_only_its_virtual_keys() {
+    let mut e = key_task(r#"{"op":"key_down","key":57},{"op":"release"},{"op":"key_up","key":57}"#)
+        .unwrap();
+    let mut v = vec![];
+    send(&mut e, 2, Input::Key(30, true), 0, &mut v);
+    e.tick(0, &mut v);
+    assert_eq!(e.deadline(), Some(u64::MAX));
+    send(&mut e, 3, Input::Key(30, true), 2, &mut v);
+    send(&mut e, 2, Input::Gone, 3, &mut v);
+    assert_eq!(v.len(), 1);
+    send(&mut e, 3, Input::Gone, 4, &mut v);
+    assert_eq!(e.deadline(), None);
+    assert_eq!(check(&v), 1);
+}
+#[test]
+fn reject_recursive_keys_invalid_bounds_and_double_modifiers() {
+    assert!(key_task(r#"{"op":"key_down","key":30},{"op":"restore"}"#).is_err());
+    assert!(key_task(
+        r#"{"op":"loop","count":3},{"op":"key_down","key":57},{"op":"end_loop"},{"op":"restore"}"#
+    )
+    .is_err());
+    assert!(sample(
+        "{}",
+        &HOLD.replace("\"key\"", r#""params":{"bounds":[0,0,0.2,1]},"key""#)
+    )
+    .is_err());
+    assert!(sample("{}", &HOLD.replace("\"key\"", r#""modifiers":[1,1],"key""#)).is_err());
+}
+#[test]
+fn calibrated_buttons_triggers_and_stick() {
+    let mut e=sample(r#"{"calibrations":[{"vendor":1,"product":2,"center":[0.2,0,0,0],"span":[0.5,1,1,1],"buttons":[[312,57]],"thresholds":[0.8,0.4]}]}"#,&format!(r#"{HOLD},{{"key":304,"at":{{"x":0.5,"y":0.5}},"action":{{"type":"stick","axis":0,"radius":0.3,"dead":0.1}}}}"#)).unwrap();
+    let mut v = vec![];
+    for input in [
+        Input::Trigger(0, 0.6),
+        Input::Stick(0, 0.2, 0.),
+        Input::Trigger(0, 0.85),
+        Input::Stick(0, 0.7, 0.),
+        Input::Trigger(0, 0.1),
+        Input::Gone,
+    ] {
+        e.device_event(Event { device: 2, input }, (1, 2), 1, &mut v);
+    }
+    assert_eq!(v.len(), 4);
+    assert_eq!(v[1].at.x, 0.8);
+    assert_eq!(check(&v), 2)
+}
+#[test]
+fn dual_stick_direction_and_instant_cast() {
+    for direction in [1, 2, 3] {
+        let mut e=sample("{}", &format!(r#"{{"key":22,"at":{{"x":0.5,"y":0.5}},"params":{{"direction":{direction}}},"action":{{"type":"cast","cancel":1,"target":{{"x":0.1,"y":0.1}},"radius":0.2}}}}"#)).unwrap();
+        let mut v = vec![];
+        send(&mut e, 1, Input::Stick(0, 1., 0.), 0, &mut v);
+        send(&mut e, 1, Input::Stick(1, -1., 0.), 0, &mut v);
+        send(&mut e, 1, Input::Key(22, true), 1, &mut v);
+        match direction {
+            1 => assert_eq!(v[1].at.x, 0.7),
+            2 => assert_eq!(v[1].at.x, 0.3),
+            _ => assert_eq!(v[1].phase, Phase::Up),
+        }
+        send(&mut e, 1, Input::Key(22, false), 2, &mut v);
+        assert_eq!(check(&v), 1)
+    }
+}
+#[test]
+fn pointer_zoom_and_layout_shortcuts() {
+    let mut e = sample(
+        r#"{"zoom_key":42,"hide_key":21,"layout_key":20,"cursor":true,"cursor_speed":200}"#,
+        "",
+    )
+    .unwrap();
+    let mut v = vec![];
+    send(&mut e, 0, Input::Move(20, 10), 0, &mut v);
+    assert_eq!(e.pointer(), Some(Point::new(0.54, 0.52)));
+    for k in [21, 20, 42, WHEEL_UP] {
+        send(&mut e, 0, Input::Key(k, true), 0, &mut v)
+    }
+    assert_eq!((e.hide_presses, e.layout_presses), (1, 1));
+    assert_eq!(e.deadline(), Some(4000));
+    drain(&mut e, &mut v);
+    assert_eq!(check(&v), 2);
+    send(&mut e, 0, Input::Key(272, true), 120000, &mut v);
+    send(&mut e, 0, Input::Key(68, true), 120002, &mut v);
+    assert!(e.pointer().is_none());
+    check(&v);
+}
+#[test]
+fn stick_cursor_drag_and_detach_stops_timer() {
+    let mut e = sample(r#"{"stick_cursor":true,"cursor_click":304}"#, "").unwrap();
+    let mut v = vec![];
+    send(&mut e, 1, Input::Stick(1, 1., 0.), 0, &mut v);
+    send(&mut e, 1, Input::Key(304, true), 10, &mut v);
+    e.tick(8000, &mut v);
+    assert!(v[1].at.x > v[0].at.x);
+    send(&mut e, 1, Input::Gone, 9000, &mut v);
+    assert_eq!(e.deadline(), None);
+    assert_eq!(check(&v), 1)
+}
+#[test]
+fn exit_restores_aim_and_manual_fire_stops_on_up() {
+    let mut e=sample("{}",r#"{"key":12,"at":{"x":0.2,"y":0.3},"action":{"type":"exit_vehicle"}},
+    {"key":272,"at":{"x":0.4,"y":0.4},"params":{"fire_ms":60,"fire_gap":20,"recoil_key":42},"action":{"type":"fire","recoil":[50,100]}}"#).unwrap();
+    let mut v = vec![];
+    for key in [12, 272, 42] {
+        send(&mut e, 0, Input::Key(key, true), 0, &mut v)
+    }
+    assert!(e.locked());
+    e.tick(50000, &mut v);
+    assert!(v.last().unwrap().at.y > 0.4);
+    e.tick(60000, &mut v);
+    assert_eq!(v.last().unwrap().phase, Phase::Up);
+    e.tick(80000, &mut v);
+    assert_eq!(v.last().unwrap().phase, Phase::Down);
+    send(&mut e, 0, Input::Key(272, false), 85000, &mut v);
+    assert_eq!(e.deadline(), None);
+    e.clear(&mut v);
+    assert_eq!(check(&v), 2);
+}
+#[test]
+fn precision_gain_clamp_then_idle_release() {
+    let mut e=sample(r#"{"precision":42,"precision_percent":50,"stop_at_edge":true}"#,r#"{"key":41,"at":{"x":0.5,"y":0.5},"params":{"bounds":[0.4,0.4,0.6,0.6]},"action":{"type":"sight","sx":1,"sy":1,"radius":0.3,"dead":0,"smooth":0,"accel":0,"idle":50}}"#).unwrap();
+    let mut v = vec![];
+    for key in [41, 42] {
+        send(&mut e, 1, Input::Key(key, true), 0, &mut v)
+    }
+    send(&mut e, 1, Input::Move(100, 0), 1, &mut v);
+    assert_eq!(v[1].at.x, 0.55);
+    send(&mut e, 1, Input::Move(200, 0), 2, &mut v);
+    assert_eq!(v[2].at.x, 0.6);
+    drain(&mut e, &mut v);
+    assert_eq!(check(&v), 1)
+}

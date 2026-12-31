@@ -142,6 +142,8 @@ pub struct Engine {
     enabled: bool,
     virtual_keys: [u128; KEYS],
     cursor: Point,
+    stick_cursor: Option<(u8, u64, f32, f32)>,
+    mouse_available: bool,
     zoom: Option<(u64, bool, Point, u64)>,
     axes: [(f32, f32); 2],
     seed: u32,
@@ -166,6 +168,8 @@ impl Engine {
             locked: false,
             enabled: true,
             virtual_keys: [0; KEYS],
+            stick_cursor: None,
+            mouse_available: true,
             cursor: Point::new(0.5, 0.5),
             zoom: None,
             axes: [(0., 0.); 2],
@@ -178,7 +182,17 @@ impl Engine {
         self.locked
     }
     pub fn pointer(&self) -> Option<Point> {
-        (self.enabled && self.profile.tuning.cursor && !self.locked).then_some(self.cursor)
+        (self.enabled
+            && !self.locked
+            && (self.profile.tuning.stick_cursor
+                || (self.profile.tuning.cursor && self.mouse_available)))
+            .then_some(self.cursor)
+    }
+    pub fn mouse_available(&mut self, available: bool, out: &mut impl Sink) {
+        if self.mouse_available && !available && !self.profile.tuning.stick_cursor {
+            self.slots.free(POINTER, out);
+        }
+        self.mouse_available = available;
     }
     pub fn calibration(&self, vendor: u16, product: u16) -> Option<&config_schema::Calibration> {
         self.profile
@@ -188,7 +202,7 @@ impl Engine {
             .find(|c| c.vendor == vendor && c.product == product)
     }
     pub fn capture_mouse(&self) -> bool {
-        if self.pointer().is_some()
+        if (self.enabled && self.profile.tuning.cursor && !self.locked)
             || self
                 .profile
                 .bindings
@@ -221,6 +235,7 @@ impl Engine {
             .min()
             .into_iter()
             .chain(self.zoom.map(|z| z.3))
+            .chain(self.stick_cursor.map(|v| v.1))
             .min()
     }
     pub fn clear(&mut self, out: &mut impl Sink) {
@@ -231,6 +246,7 @@ impl Engine {
         self.slots.free(POINTER, out);
         self.slots.free(WHEEL, out);
         self.zoom = None;
+        self.stick_cursor = None;
         self.virtual_keys.fill(0);
         self.axes = [(0., 0.); 2];
         self.keys.fill([false; KEYS]);
@@ -238,7 +254,16 @@ impl Engine {
         self.locked = false;
     }
     pub fn device_event(&mut self, mut e: Event, id: (u16, u16), now: u64, out: &mut impl Sink) {
-        if let Some(c) = self.calibration(id.0, id.1) {
+        let calibration = self.calibration(id.0, id.1);
+        if let Input::Trigger(axis, amount) = e.input {
+            if axis > 1 || !amount.is_finite() {
+                return;
+            }
+            let threshold =
+                calibration.and_then(|c| c.thresholds).unwrap_or([0.5; 2])[axis as usize];
+            e.input = Input::Key(312 + axis as u16, amount >= threshold);
+        }
+        if let Some(c) = calibration {
             match &mut e.input {
                 Input::Key(k, _) => {
                     if let Some([_, to]) = c.buttons.iter().find(|[from, _]| from == k) {
@@ -262,6 +287,9 @@ impl Engine {
         }
         match e.input {
             Input::Gone | Input::Reset => {
+                if self.stick_cursor.is_some_and(|v| v.0 == e.device) {
+                    self.stick_cursor = None;
+                }
                 self.slots.free(POINTER, out);
                 self.slots.free(WHEEL, out);
                 self.zoom = None;
@@ -274,11 +302,6 @@ impl Engine {
                 }
                 for (i, s) in self.states.iter_mut().enumerate() {
                     if s.source == Some(e.device) {
-                        if s.generated {
-                            for mask in &mut self.virtual_keys {
-                                *mask &= !(1u128 << i)
-                            }
-                        }
                         // A second keyboard can hold the same key after the original is unplugged.
                         let b = &self.profile.bindings[i];
                         if s.pressed
@@ -293,6 +316,11 @@ impl Engine {
                                 .map(|v| v as u8);
                             continue;
                         }
+                        if s.generated {
+                            for mask in &mut self.virtual_keys {
+                                *mask &= !(1u128 << i)
+                            }
+                        }
                         self.slots.free(i, out);
                         *s = State::default();
                         if matches!(self.profile.bindings[i].action, Action::Sight { .. }) {
@@ -302,6 +330,7 @@ impl Engine {
                 }
                 self.reconcile(e.device, now, out);
             }
+            Input::Trigger(..) => return self.device_event(e, (u16::MAX, u16::MAX), now, out),
             Input::Key(68, true) => {
                 self.clear(out);
                 self.enabled = !self.enabled;
@@ -317,6 +346,7 @@ impl Engine {
                 {
                     if v {
                         self.slots.free(WHEEL, out);
+                        self.zoom = None;
                         if self.slots.reserve(WHEEL, 2) {
                             let center = if self.pointer().is_some() {
                                 self.cursor
@@ -339,12 +369,15 @@ impl Engine {
                     self.layout_presses = self.layout_presses.wrapping_add(1);
                     return;
                 }
-                if k == 272
-                    && !self
-                        .profile
-                        .bindings
-                        .iter()
-                        .any(|b| b.key == 272 && !matches!(b.action, Action::Fire { .. }))
+                if (k != 0 && k == self.profile.tuning.cursor_click)
+                    || (k == 272
+                        && self.mouse_available
+                        && self.profile.tuning.cursor
+                        && !self
+                            .profile
+                            .bindings
+                            .iter()
+                            .any(|b| b.key == 272 && !matches!(b.action, Action::Fire { .. })))
                 {
                     if !v {
                         self.slots.free(POINTER, out)
@@ -368,6 +401,17 @@ impl Engine {
                 if self.enabled && axis < 2 && x.is_finite() && y.is_finite() =>
             {
                 self.axes[axis as usize] = (x, y);
+                let as_cursor = axis == 1 && self.profile.tuning.stick_cursor && !self.locked;
+                if as_cursor {
+                    let len = x.hypot(y);
+                    if len < 0.15 {
+                        self.stick_cursor = None;
+                    } else {
+                        let next = self.stick_cursor.map_or(now, |s| s.1);
+                        let velocity = 7.0 * ((len.min(1.) - 0.15) / 0.85).powi(2) / len;
+                        self.stick_cursor = Some((e.device, next, x * velocity, y * velocity));
+                    }
+                }
                 let ratio = self.profile.height as f32 / self.profile.width as f32;
                 for (i, b) in self.profile.bindings.iter().enumerate() {
                     if let Action::Cast { radius, .. } = b.action {
@@ -385,7 +429,7 @@ impl Engine {
                         invert,
                     } = b.action
                     {
-                        if a != axis {
+                        if a != axis || as_cursor {
                             continue;
                         }
                         let s = &mut self.states[i];
@@ -450,7 +494,7 @@ impl Engine {
                 };
                 let width = self.profile.width as f32;
                 let height = self.profile.height as f32;
-                if !self.locked {
+                if !self.locked && (self.mouse_available || !self.profile.tuning.stick_cursor) {
                     self.cursor = self
                         .cursor
                         .shifted(x as f32 * gain / width, y as f32 * gain / height);
@@ -554,12 +598,14 @@ impl Engine {
         let mut reset_view = false;
         // Resolve the view switch before dependent bindings, regardless of editor order.
         for (i, b) in self.profile.bindings.iter().enumerate() {
-            if matches!(b.action, Action::Sight { .. } | Action::Menu)
-                && held(b.key)
+            if matches!(
+                b.action,
+                Action::Sight { .. } | Action::Menu | Action::ExitVehicle
+            ) && held(b.key)
                 && b.modifiers.iter().all(|k| held(*k))
                 && !self.states[i].pressed
             {
-                self.locked = !self.locked;
+                self.locked = matches!(b.action, Action::ExitVehicle) || !self.locked;
                 reset_view = true;
             }
         }
@@ -616,7 +662,7 @@ impl Engine {
                 match &b.action {
                     Action::Sight { .. } => (),
                     Action::Cursor => reset_view = true,
-                    Action::Hold | Action::Menu => {
+                    Action::Hold | Action::Menu | Action::ExitVehicle => {
                         self.slots.put(
                             o,
                             random_point(b.at, b.params.random, &mut self.seed, aspect),
@@ -731,7 +777,14 @@ impl Engine {
         }
         if reset_view {
             self.slots.free(POINTER, out);
+            self.stick_cursor = None;
             for (i, b) in self.profile.bindings.iter().enumerate() {
+                if self.profile.tuning.stick_cursor
+                    && matches!(b.action, Action::Stick { axis: 1, .. })
+                {
+                    self.slots.free(i, out);
+                    self.states[i] = State::default();
+                }
                 if matches!(b.action, Action::Sight { .. }) {
                     self.slots.free(i, out);
                     let s = &mut self.states[i];
@@ -745,7 +798,21 @@ impl Engine {
         }
     }
     pub fn tick(&mut self, now: u64, out: &mut impl Sink) {
-        if let Some((due, expand, center, _)) = self.zoom {
+        if let Some((device, _, x, y)) = self.stick_cursor.filter(|v| now >= v.1) {
+            let gain = match self.profile.tuning.cursor_speed {
+                0 => 1.0,
+                n => n as f32 / 100.,
+            };
+            self.cursor = self.cursor.shifted(
+                x * gain / self.profile.width as f32,
+                y * gain / self.profile.height as f32,
+            );
+            if self.slots.find(owner(POINTER)).is_some() {
+                self.slots.put(owner(POINTER), self.cursor, out);
+            }
+            self.stick_cursor = Some((device, now + 8000, x, y));
+        }
+        if let Some((due, expand, center, _)) = self.zoom.filter(|z| now >= z.3) {
             self.zoom = Some((due, expand, center, (now + 4000).min(due + 110000)));
             let dt = now.saturating_sub(due);
             let t = (dt as f32 / 110000.).min(1.);
@@ -904,7 +971,14 @@ impl Engine {
             self.locked = lock;
             changed = true;
             self.slots.free(POINTER, out);
+            self.stick_cursor = None;
             for (i, b) in self.profile.bindings.iter().enumerate() {
+                if self.profile.tuning.stick_cursor
+                    && matches!(b.action, Action::Stick { axis: 1, .. })
+                {
+                    self.slots.free(i, out);
+                    self.states[i] = State::default();
+                }
                 if matches!(b.action, Action::Sight { .. }) {
                     self.slots.free(i, out);
                     let s = &mut self.states[i];

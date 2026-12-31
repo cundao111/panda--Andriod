@@ -62,8 +62,8 @@ fun Context.usageAllowed(): Boolean {
 }
 
 object Layouts {
-    val kinds = listOf("hold", "tap", "repeat", "pad", "sight", "fire", "cursor", "cast", "macro", "stick", "swipe", "zoom_in", "zoom_out", "double","order","look","menu","hero")
-    val titles = listOf("按住", "点按", "连点", "方向轮盘", "鼠标视角", "开火", "临时光标", "定向施法", "宏", "手柄摇杆", "向上滑动", "双指放大", "双指缩小", "双击","顺序点击","自由观察","背包 / 地图","右键移动")
+    val kinds = listOf("hold", "tap", "repeat", "pad", "sight", "fire", "cursor", "cast", "macro", "stick", "swipe", "zoom_in", "zoom_out", "double","order","look","menu","hero","exit_vehicle")
+    val titles = listOf("按住", "点按", "连点", "方向轮盘", "鼠标视角", "开火", "临时光标", "定向施法", "宏", "手柄摇杆", "向上滑动", "双指放大", "双指缩小", "双击","顺序点击","自由观察","背包 / 地图","右键移动","下车并恢复视角")
     fun title(b: JSONObject): String {
         val name = b.getJSONObject("action").getString("type")
         return titles.getOrNull(kinds.indexOf(name)) ?: name

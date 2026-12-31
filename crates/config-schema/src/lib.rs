@@ -19,6 +19,8 @@ pub struct Tuning {
     pub quick_turn: bool,
     pub cursor: bool,
     pub cursor_speed: u16,
+    pub stick_cursor: bool,
+    pub cursor_click: u16,
     pub calibrations: Vec<Calibration>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +30,8 @@ pub struct Calibration {
     pub product: u16,
     pub center: [f32; 4],
     pub span: [f32; 4],
+    #[serde(default)]
+    pub thresholds: Option<[f32; 2]>,
     #[serde(default)]
     pub buttons: Vec<[u16; 2]>,
 }
@@ -81,6 +85,7 @@ pub enum Action {
         ring: bool,
     },
     Menu,
+    ExitVehicle,
     Hero {
         radius: f32,
     },
@@ -274,7 +279,7 @@ impl Profile {
             return Err("每套布局只能有一个视角开关".into());
         }
         let t = &self.tuning;
-        let shortcuts = [t.layout_key, t.hide_key, t.zoom_key];
+        let shortcuts = [t.layout_key, t.hide_key, t.zoom_key, t.cursor_click];
         if shortcuts
             .iter()
             .enumerate()
@@ -282,6 +287,7 @@ impl Profile {
             || [t.walk, t.sprint, t.precision]
                 .iter()
                 .any(|k| *k != 0 && !key(*k))
+            || matches!(t.zoom_key, input_types::WHEEL_UP | input_types::WHEEL_DOWN)
             || t.precision_percent > 100
             || t.cursor_speed > 500
             || t.calibrations.len() > 16
@@ -291,6 +297,8 @@ impl Profile {
         for c in &t.calibrations {
             if !c.center.iter().all(|v| (-1.0..=1.0).contains(v))
                 || !c.span.iter().all(|v| (0.1..=2.0).contains(v))
+                || c.thresholds
+                    .is_some_and(|v| v.iter().any(|t| !(0.05..=0.95).contains(t)))
                 || c.buttons.len() > 64
                 || c.buttons.iter().any(|[a, b]| !key(*a) || !key(*b))
             {
@@ -299,7 +307,8 @@ impl Profile {
         }
         for (i, b) in self.bindings.iter().enumerate() {
             let opt = &b.params;
-            if b.key == t.layout_key
+            if b.key == t.cursor_click
+                || b.key == t.layout_key
                 || b.key == t.hide_key
                 || opt.burst > 999
                 || opt.direction > 3
@@ -323,9 +332,14 @@ impl Profile {
             let valid = b.at.valid()
                 && key(b.key)
                 && b.modifiers.len() <= 4
-                && b.modifiers.iter().all(|k| key(*k) && *k != b.key)
+                && b.modifiers.iter().enumerate().all(|(j, k)| {
+                    key(*k)
+                        && *k != b.key
+                        && !b.modifiers[..j].contains(k)
+                        && ![t.hide_key, t.layout_key].contains(k)
+                })
                 && match &b.action {
-                    Action::Hold | Action::Cursor | Action::Menu => true,
+                    Action::Hold | Action::Cursor | Action::Menu | Action::ExitVehicle => true,
                     Action::Look { radius: r, .. } | Action::Hero { radius: r } => radius(*r),
                     Action::Order {
                         points,
@@ -344,10 +358,11 @@ impl Profile {
                     Action::Pad { keys, radius: r } => {
                         radius(*r)
                             && keys[0] == b.key
-                            && keys
-                                .iter()
-                                .enumerate()
-                                .all(|(j, k)| key(*k) && !keys[..j].contains(k))
+                            && keys.iter().enumerate().all(|(j, k)| {
+                                key(*k)
+                                    && !keys[..j].contains(k)
+                                    && ![t.hide_key, t.layout_key].contains(k)
+                            })
                     }
                     Action::Stick {
                         axis,
@@ -396,7 +411,8 @@ impl Profile {
                 };
             if self.bindings[..i].iter().any(|old| {
                 old.key == b.key
-                    && old.modifiers == b.modifiers
+                    && old.modifiers.len() == b.modifiers.len()
+                    && old.modifiers.iter().all(|k| b.modifiers.contains(k))
                     && !matches!(old.action, Action::Stick { .. })
                     && !matches!(b.action, Action::Stick { .. })
             }) {

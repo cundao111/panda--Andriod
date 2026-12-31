@@ -29,6 +29,7 @@ pub enum Input {
     Key(u16, bool),
     Move(i32, i32),
     Stick(u8, f32, f32),
+    Trigger(u8, f32),
     Gone,
     Reset,
 }

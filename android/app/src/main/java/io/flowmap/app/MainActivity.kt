@@ -225,9 +225,22 @@ class MainActivity : Activity() {
             .setView(editor).setNegativeButton("取消", null).setPositiveButton("保存", null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             runCatching {
-                store.save(pkg, JSONObject(editor.text.toString()))
-                toast("已保存，原布局已备份")
-                dialog.dismiss()
+                val next=JSONObject(editor.text.toString())
+                require(next.getString("package")==pkg){"包名不一致"}
+                val issue=requireNotNull(Bridge.validate(next.toString()))
+                require(issue.isEmpty()){issue}
+                fun describe(profile:JSONObject):String {
+                    val bindings=profile.getJSONArray("bindings")
+                    val counts=(0 until bindings.length()).map{Layouts.title(bindings.getJSONObject(it))}.groupingBy{it}.eachCount()
+                    return "${bindings.length()} 个键位  "+counts.entries.joinToString("  "){"${it.key} × ${it.value}"}
+                }
+                AlertDialog.Builder(this).setTitle("确认替换 · ${store.name(pkg)}")
+                    .setMessage("当前   ${describe(store.read(pkg))}\n\n导入   ${describe(next)}\n\n将保留当前布局作为上一次备份。")
+                    .setNegativeButton("继续编辑",null)
+                    .setPositiveButton("确认替换"){_,_->
+                        runCatching{store.save(pkg,next);toast("已保存，原布局已备份");dialog.dismiss()}
+                            .onFailure{toast(it.message?:"保存失败")}
+                    }.show()
             }.onFailure { toast(it.message ?: "无效配置") }
         }
     }

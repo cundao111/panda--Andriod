@@ -31,6 +31,7 @@ struct Node {
     grabbed: bool,
     grab_failed: bool,
     ranges: [(i32, i32); 18],
+    right_z: bool,
 }
 impl Node {
     fn open(path: PathBuf) -> io::Result<Self> {
@@ -74,6 +75,8 @@ impl Node {
             mouse: mouse && !keyboard && !gamepad,
             grabbed: false,
             grab_failed: false,
+            // Some HID pads expose their right stick on ABS_Z/RZ, not ABS_RX/RY.
+            right_z: gamepad && bit(&abs, 2) && bit(&abs, 5) && !bit(&abs, 3) && !bit(&abs, 4),
             ranges,
         })
     }
@@ -93,7 +96,15 @@ impl Node {
             let code = u16::from_ne_bytes([b[2], b[3]]);
             self.decoder.feed(
                 ty,
-                code,
+                if self.right_z && ty == 3 {
+                    match code {
+                        2 => 3,
+                        5 => 4,
+                        _ => code,
+                    }
+                } else {
+                    code
+                },
                 i32::from_ne_bytes(b[4..].try_into().unwrap()),
                 self.ranges.get(code as usize).copied().unwrap_or_default(),
                 &mut send,

@@ -71,8 +71,8 @@ impl Decoder {
                         self.axes[i as usize] = normalized * 2. - 1.;
                         self.changed |= 1 << (i / 2)
                     }
-                    2 | 10 => send(Input::Key(312, normalized > 0.5)),
-                    5 | 9 => send(Input::Key(313, normalized > 0.5)),
+                    2 | 10 => send(Input::Trigger(0, normalized)),
+                    5 | 9 => send(Input::Trigger(1, normalized)),
                     _ => (),
                 }
             }
@@ -113,7 +113,7 @@ mod tests {
                 Input::Reset,
                 Input::Key(769, true),
                 Input::Key(769, false),
-                Input::Key(312, true),
+                Input::Trigger(0, 1.),
                 Input::Stick(0, -1., 0.)
             ]
         )

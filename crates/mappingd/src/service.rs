@@ -108,6 +108,9 @@ fn session(
             last_scan = now
         }
         devices.mouse_capture(engine.as_ref().is_some_and(Engine::capture_mouse))?;
+        if let Some(e) = engine.as_mut() {
+            e.mouse_available(devices.mouse_grabbed(), out);
+        }
         let wait = engine
             .as_ref()
             .and_then(Engine::deadline)

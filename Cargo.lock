@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "config-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "input-types",
  "serde",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "daemon-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "config-schema",
  "libc",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "input-capture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "input-types",
  "libc",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "input-types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
@@ -128,7 +128,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "macro-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "config-schema",
  "input-types",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "mapping-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "config-schema",
  "input-types",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "mappingd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "config-schema",
  "daemon-ipc",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "touch-injector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "input-types",
  "libc",

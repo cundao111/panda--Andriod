@@ -19,6 +19,7 @@ class CalibrationActivity:Activity(){
     private val center=FloatArray(4)
     private val span=FloatArray(4)
     private val mapping=linkedMapOf<Int,Int>()
+    private val levels=mutableListOf<SeekBar>()
     private var device:InputDevice?=null
     private var tracking=false
     private var step=-1
@@ -47,11 +48,25 @@ class CalibrationActivity:Activity(){
         box.row(btn("跳过本键"){if(step>=0){step++;advance()}},btn("完成测试"){
             step=-1;tracking=false;prompt.text="请检查上方实时读数。未完成的轴采用系统范围，未识别按键保留原码。"
         })
+        for(side in listOf("LT","RT")){
+            val caption=label("$side 触发阈值 50%",14)
+            box.item(caption)
+            val bar=SeekBar(this).apply{
+                max=90;progress=45
+                setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                    override fun onProgressChanged(bar:SeekBar,n:Int,user:Boolean){caption.text="$side 触发阈值 ${n+5}%"}
+                    override fun onStartTrackingTouch(bar:SeekBar){}
+                    override fun onStopTrackingTouch(bar:SeekBar){}
+                })
+            }
+            levels.add(bar);box.item(bar)
+        }
         box.row(btn("保存",true){
             val pad=device ?: return@btn
             val buttons=JSONArray()
             mapping.forEach{(src,dst)->buttons.put(JSONArray(listOf(src,dst)))}
             val data=JSONObject().put("vendor",pad.vendorId).put("product",pad.productId)
+                .put("thresholds",JSONArray(levels.map{(it.progress+5)/100.0}))
                 .put("center",JSONArray(center.map{it.toDouble()}))
                 .put("span",JSONArray(span.map{if(it<.2f)1.0 else it.toDouble()})).put("buttons",buttons)
             store.prefs.edit().putString(key(),data.toString()).apply()
@@ -75,6 +90,7 @@ class CalibrationActivity:Activity(){
             deviceText.text="${pad.name}  ·  ${pad.vendorId}/${pad.productId}"
             mapping.clear();center.fill(0f);span.fill(0f);values.fill(0f);tracking=false
             val saved=store.prefs.getString(key(),null)?.let{JSONObject(it)}
+            for((i,bar) in levels.withIndex())bar.progress=java.lang.Math.round(100*(saved?.optJSONArray("thresholds")?.optDouble(i,.5)?:.5)).toInt()-5
             if(saved!=null){
                 for(i in 0..3){
                     center[i]=saved.getJSONArray("center").getDouble(i).toFloat()

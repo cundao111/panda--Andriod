@@ -14,7 +14,7 @@ files = [Path(p) for p in (
 )]
 files += sorted(Path("crates").glob("*/Cargo.toml"))
 files += sorted(Path("crates").rglob("*.rs"))
-files += sorted(p for p in Path("android/app/src").rglob("*") if p.suffix in {".kt", ".aidl", ".xml"})
+files += sorted(p for p in Path("android/app/src/main").rglob("*") if p.suffix in {".kt", ".aidl", ".xml"})
 output = Path("FlowMap-GitHub.zip")
 with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=9) as z:
     for path in files:

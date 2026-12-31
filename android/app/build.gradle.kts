@@ -7,22 +7,11 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "io.flowmap.app"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
-    }
-    flavorDimensions += "activation"
-    productFlavors {
-        create("full") {
-            dimension = "activation"
-            minSdk = 24
-        }
-        create("legacy") {
-            dimension = "activation"
-            minSdk = 23
-        }
     }
     buildFeatures { aidl = true }
     packaging { jniLibs { useLegacyPackaging = true } }
@@ -46,6 +35,6 @@ android {
     }
 }
 dependencies {
-    add("fullImplementation", "dev.rikka.shizuku:api:13.1.5")
-    add("fullImplementation", "dev.rikka.shizuku:provider:13.1.5")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

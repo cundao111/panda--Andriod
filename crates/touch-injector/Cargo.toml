@@ -1,0 +1,10 @@
+[package]
+name = "touch-injector"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+input-types.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libc.workspace = true

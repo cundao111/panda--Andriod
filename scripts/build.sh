@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${ANDROID_HOME:?Set ANDROID_HOME to your Android SDK}"
+export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+case "$(uname -s)" in
+  Linux) host=linux-x86_64 ;;
+  Darwin) host=darwin-x86_64 ;;
+  *) echo 'Use Linux, macOS or GitHub Actions.' >&2; exit 2 ;;
+esac
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host/bin"
+test -x "$bin/clang" || { echo "NDK not found in $bin"; exit 1; }
+export CARGO_TARGET_DIR="$PWD/target"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android23-clang"
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$bin/armv7a-linux-androideabi23-clang"
+export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+mkdir -p dist
+build_arch() {
+  local target="$1" abi="$2" dest="android/app/src/main/jniLibs/$2"
+  cargo build --locked --release --target "$target" -p mappingd --lib --bin mappingd
+  mkdir -p "$dest"
+  cp "target/$target/release/libmappingd.so" "$dest/libmappingd.so"
+  cp "target/$target/release/mappingd" "$dest/libflowdaemon.so"
+  "$bin/llvm-readelf" -Ws "$dest/libmappingd.so" > "target/$target/exports.txt"
+  grep -q Java_io_flowmap_app_Bridge_serve "target/$target/exports.txt"
+  grep -q Java_io_flowmap_app_Bridge_validate "target/$target/exports.txt"
+  echo "Native objects ready for $abi"
+}
+build_arch aarch64-linux-android arm64-v8a
+build_arch armv7-linux-androideabi armeabi-v7a
+if [[ -n "${FLOWMAP_KEYSTORE:-}" ]]; then
+  variant=release
+  task=assembleRelease
+else
+  variant=debug
+  task=assembleDebug
+fi
+gradle --no-daemon -p android ":app:$task" --stacktrace
+apk="dist/FlowMap-$variant.apk"
+cp "android/app/build/outputs/apk/$variant/app-$variant.apk" "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+python3 - "$apk" <<'PY'
+import sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    for arch in ['arm64-v8a','armeabi-v7a']:
+        for lib in ['libmappingd.so','libflowdaemon.so']:
+            assert z.read(f'lib/{arch}/{lib}').startswith(b'\x7fELF')
+    assert not any('panda' in n.lower() for n in z.namelist())
+PY
+cp scripts/activate.{py,cmd,command} dist/
+(cd dist && shasum -a 256 "FlowMap-$variant.apk" > SHA256SUMS)

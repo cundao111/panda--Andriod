@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+input-types = { path = "crates/input-types" }
+input-capture = { path = "crates/input-capture" }
+config-schema = { path = "crates/config-schema" }
+macro-runtime = { path = "crates/macro-runtime" }
+mapping-engine = { path = "crates/mapping-engine" }
+touch-injector = { path = "crates/touch-injector" }
+daemon-ipc = { path = "crates/daemon-ipc" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

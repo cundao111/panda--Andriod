@@ -1,0 +1,72 @@
+name: FlowMap Android APK
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      signed:
+        description: 'Use a private release key from GitHub Secrets'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: flowmap-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+      - name: Check and test Rust
+        run: |
+          cargo fmt --all --check
+          cargo check --locked --workspace --all-targets
+          cargo test --locked --workspace
+          cargo check --locked --workspace --target aarch64-linux-android --target armv7-linux-androideabi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install Android toolchain
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+      - name: Build installable debug APK
+        if: ${{ !inputs.signed }}
+        run: |
+          unset ANDROID_NDK_HOME
+          bash scripts/build.sh
+      - name: Build signed release APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.signed }}
+        env:
+          FLOWMAP_KEY_B64: ${{ secrets.FLOWMAP_KEY_B64 }}
+          FLOWMAP_STORE_PASS: ${{ secrets.FLOWMAP_STORE_PASS }}
+          FLOWMAP_KEY_ALIAS: ${{ secrets.FLOWMAP_KEY_ALIAS }}
+          FLOWMAP_KEY_PASS: ${{ secrets.FLOWMAP_KEY_PASS }}
+        run: |
+          unset ANDROID_NDK_HOME
+          : "${FLOWMAP_KEY_B64:?Missing keystore secret}"
+          export FLOWMAP_KEYSTORE="$RUNNER_TEMP/flowmap.jks"
+          trap 'rm -f "$FLOWMAP_KEYSTORE"' EXIT
+          printf '%s' "$FLOWMAP_KEY_B64" | base64 --decode > "$FLOWMAP_KEYSTORE"
+          unset FLOWMAP_KEY_B64
+          bash scripts/build.sh
+      - name: Upload APK and activation helpers
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlowMap-Android-${{ github.run_number }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

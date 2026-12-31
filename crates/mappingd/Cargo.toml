@@ -1,0 +1,19 @@
+[package]
+name = "mappingd"
+version.workspace = true
+edition.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+input-types.workspace = true
+input-capture.workspace = true
+config-schema.workspace = true
+mapping-engine.workspace = true
+touch-injector.workspace = true
+daemon-ipc.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

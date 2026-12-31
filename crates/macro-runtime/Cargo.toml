@@ -1,0 +1,8 @@
+[package]
+name = "macro-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+config-schema.workspace = true
+input-types.workspace = true

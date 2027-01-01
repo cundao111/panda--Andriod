@@ -44,7 +44,9 @@ impl Recognizer {
             || !self.slots.contains(&Label::Secondary)
             || !self.slots.verify(&self.settings)
         {
-            return Err("一、二号高亮标记太相似或缺失，请框选能区分槽位的高亮区域并重新录入".into());
+            return Err(
+                "一、二号高亮标记太相似或缺失，请框选能区分槽位的高亮区域并重新录入".into(),
+            );
         }
         if !self.icons.verify(&self.settings) {
             return Err("不同枪械模板过于相似，请移除重复样本并重新框选".into());

@@ -74,13 +74,14 @@ class MainActivity : Activity() {
         body.row(btn("＋ 添加游戏", true) { addGame() }, btn("测试画布") { launch(packageName) })
         card().apply {
             item(label("使用提示", 16, ink, true))
-            item(label("先激活，再授权悬浮窗和使用情况访问。进入游戏后轻触浮球编辑键位，长按浮球暂停。F10 可切换映射。", 14, muted))
+            item(label("先激活，再授权悬浮窗和使用情况访问。从「枪械」进入武器栏校准，授权启动自动识别。进入游戏后轻触浮球打开菜单，长按暂停。F10 可切换映射。", 14, muted))
             row(btn("测试布局") { manage(packageName) }, btn("结束映射") { stopMapping() })
         }
         body.row(btn("手柄校准"){startActivity(Intent(this,CalibrationActivity::class.java))},
             btn("光标管理"){startActivity(Intent(this,CursorActivity::class.java))})
         body.item(btn("云端配置 · 备份与恢复"){startActivity(Intent(this,CloudActivity::class.java))})
-        body.item(label("FlowMap    0.4.0-beta2    ·    Android 7+",12,muted))
+        val installed=packageManager.getPackageInfo(packageName,0).versionName.orEmpty()
+        body.item(label("FlowMap    $installed    ·    Android 7+",12,muted))
         Channel.show()
         if (store.prefs.getBoolean("rootAuto", false) && Channel.status == null) {
             handler.postDelayed({ if (Channel.status == null && !isFinishing) activation.root(false) }, 1200)
@@ -124,6 +125,7 @@ class MainActivity : Activity() {
             }.show()
     }
     private fun stopMapping() {
+        stopService(Intent(this, CaptureService::class.java))
         stopService(Intent(this, OverlayService::class.java))
         Channel.load(null)
     }

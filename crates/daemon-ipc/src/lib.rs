@@ -13,7 +13,11 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
     Ping,
-    Load { profile: Profile },
+    Load {
+        profile: Profile,
+        #[serde(default)]
+        fps: bool,
+    },
     Pause,
     Shutdown,
 }
@@ -87,7 +91,7 @@ mod profile_tests {
             format!(r#"{{"v":1,"seq":3,"op":"load","profile":{data}}}"#).as_bytes(),
         )
         .unwrap();
-        let Command::Load { profile } = read(&mut packet.as_slice()).unwrap().cmd else {
+        let Command::Load { profile, .. } = read(&mut packet.as_slice()).unwrap().cmd else {
             panic!("unexpected operation")
         };
         profile.validate().unwrap();

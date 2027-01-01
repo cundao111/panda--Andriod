@@ -198,7 +198,7 @@ class OverlayService : Service() {
         val pads=JSONArray()
         for((key,value)in store.prefs.all)if(key.startsWith("controller:")&&value is String&&pads.length()<16)pads.put(JSONObject(value))
         if(pads.length()>0)config.put("calibrations",pads)
-        Channel.load(profile.toString())
+        Channel.load(profile.toString(),showStats && pkg!=packageName)
     }
     private fun remove(view: View?) { if (view != null) runCatching { wm.removeViewImmediate(view) } }
     private fun hide() {
@@ -410,7 +410,7 @@ class OverlayService : Service() {
             slider(box,"准星大小",8,72,reticleSize){reticleSize=it}
             box.row(btn(styles[style]){style=(style+1)%styles.size;render(true)},btn("切换颜色"){hue=(hue+1)%colors.size;render(true)})
             box.item(CheckBox(this).apply{text="游戏时隐藏键位";isChecked=hidden;setOnCheckedChangeListener{_,v->hidden=v}})
-            box.item(CheckBox(this).apply{text="显示电池、网络和输入统计";isChecked=showStats;setOnCheckedChangeListener{_,v->showStats=v}})
+            box.item(CheckBox(this).apply{text="显示游戏 FPS、电池、网络和输入统计";isChecked=showStats;setOnCheckedChangeListener{_,v->showStats=v}})
             box.item(btn("准星 · "+if(useMarker)"开启" else "关闭") { useMarker=!useMarker;render(true) })
             box.item(btn("返回",true){render(true)})
         }

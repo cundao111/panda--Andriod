@@ -88,6 +88,7 @@ fn session(
     let mut seq = 0;
     let mut devices = Devices::default();
     let mut count = 0u64;
+    let mut monitor: Option<crate::fps::worker::Monitor> = None;
     let mut peak = 0u64;
     loop {
         let now = clock();
@@ -141,6 +142,7 @@ fn session(
         match req.cmd {
             Command::Ping => (),
             Command::Pause | Command::Shutdown => {
+                monitor = None;
                 shutdown = matches!(req.cmd, Command::Shutdown);
                 if let Some(mut prev) = engine.take() {
                     prev.clear(out)
@@ -148,7 +150,9 @@ fn session(
                 devices.detach();
                 out.stop()
             }
-            Command::Load { profile } => {
+            Command::Load { profile, fps } => {
+                monitor = None;
+                let package = profile.package.clone();
                 let d = Display {
                     width: profile.width,
                     height: profile.height,
@@ -162,7 +166,12 @@ fn session(
                         devices.detach();
                         out.stop();
                         match out.setup(d) {
-                            Ok(()) => *engine = Some(next),
+                            Ok(()) => {
+                                *engine = Some(next);
+                                if fps {
+                                    monitor = crate::fps::worker::Monitor::start(package);
+                                }
+                            }
                             Err(e) => error = e.to_string(),
                         }
                     }
@@ -174,7 +183,7 @@ fn session(
             "pointer":engine.as_ref().and_then(Engine::pointer),
             "hide":engine.as_ref().map_or(0,|e|e.hide_presses),
             "cycle":engine.as_ref().map_or(0,|e|e.layout_presses),
-            "peak_us":peak,
+            "peak_us":peak, "fps":monitor.as_mut().and_then(|m|m.read()),
             "grabbed": devices.mouse_grabbed(), "seq":seq, "error":error,
             "devices":devices.len(), "denied":devices.denied, "backend":out.name(), "events":count,
             "active":engine.is_some(), "enabled":engine.as_ref().is_some_and(Engine::enabled),

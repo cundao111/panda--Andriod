@@ -3,11 +3,6 @@ on:
   push:
     branches: ['**']
   workflow_dispatch:
-    inputs:
-      signed:
-        description: 'Use a private release key from GitHub Secrets'
-        type: boolean
-        default: false
 permissions:
   contents: read
 concurrency:
@@ -33,7 +28,7 @@ jobs:
           cargo check --locked --workspace --all-targets
           cargo test --locked --workspace
           cargo check --locked --workspace --target aarch64-linux-android --target armv7-linux-androideabi
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -43,28 +38,60 @@ jobs:
       - name: Install Android toolchain
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
-      - name: Build installable debug APK
-        if: ${{ !inputs.signed }}
+      - name: Compile and inspect application
+        env:
+          FLOWMAP_RELEASE: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
         run: |
           unset ANDROID_NDK_HOME
+          export FLOWMAP_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
           bash scripts/build.sh
-      - name: Build signed release APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.signed }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compile-${{ github.run_number }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.repository == 'cundao111/panda--Andriod'
+    runs-on: ubuntu-24.04
+    environment: flowmap-release
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: compile-${{ github.run_number }}
+          path: dist/
+      - name: Validate unsigned build
+        working-directory: dist
+        run: |
+          shasum -a 256 --check SHA256SUMS
+          test -f FlowMap-unsigned.apk
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+      # Do not check out the repository or execute app/Gradle code with signing credentials.
+      - name: Sign with the persistent certificate
+        working-directory: dist
         env:
           FLOWMAP_KEY_B64: ${{ secrets.FLOWMAP_KEY_B64 }}
           FLOWMAP_STORE_PASS: ${{ secrets.FLOWMAP_STORE_PASS }}
-          FLOWMAP_KEY_ALIAS: ${{ secrets.FLOWMAP_KEY_ALIAS }}
-          FLOWMAP_KEY_PASS: ${{ secrets.FLOWMAP_KEY_PASS }}
         run: |
-          unset ANDROID_NDK_HOME
-          : "${FLOWMAP_KEY_B64:?Missing keystore secret}"
-          export FLOWMAP_KEYSTORE="$RUNNER_TEMP/flowmap.jks"
-          trap 'rm -f "$FLOWMAP_KEYSTORE"' EXIT
-          printf '%s' "$FLOWMAP_KEY_B64" | base64 --decode > "$FLOWMAP_KEYSTORE"
+          set -eu
+          umask 077
+          ks="$(mktemp "$RUNNER_TEMP/release.XXXXXX")"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "${FLOWMAP_KEY_B64:?}" | base64 --decode > "$ks"
           unset FLOWMAP_KEY_B64
-          bash scripts/build.sh
-      - name: Upload APK and activation helpers
-        uses: actions/upload-artifact@v4
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias flowmap --ks-pass env:FLOWMAP_STORE_PASS --v4-signing-enabled false --out FlowMap-release.apk FlowMap-unsigned.apk
+      - name: Verify release identity and checksums
+        working-directory: dist
+        run: |
+          set -eo pipefail
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs FlowMap-release.apk | tee "$RUNNER_TEMP/signature"
+          grep -Fq 'Signer #1 certificate SHA-256 digest: 3efeee7e52de7e51e9df5b75e97febb0f2e58a2b0303e464999c360466421e9b' "$RUNNER_TEMP/signature"
+          rm FlowMap-unsigned.apk
+          shasum -a 256 FlowMap-release.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
         with:
           name: FlowMap-Android-${{ github.run_number }}
           path: dist/

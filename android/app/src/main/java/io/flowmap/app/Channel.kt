@@ -14,9 +14,10 @@ object Channel {
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private var socket: LocalSocket? = null
     private var sequence = 0L
-    @Volatile private var proposed: String? = null
+    private data class Session(val profile:String,val fps:Boolean)
+    @Volatile private var proposed: Session? = null
     @Volatile private var watching = false
-    private var sent: String? = null
+    private var sent: Session? = null
     @Volatile var generation=0L
         private set
     private fun nextPoll() {
@@ -37,9 +38,10 @@ object Channel {
     }
 
     fun show() { watching = true; executor.execute { sync() } }
-    fun load(profile: String?) {
-        if (profile == proposed) return
-        proposed = profile
+    fun load(profile: String?, fps:Boolean=false) {
+        val session=profile?.let{Session(it,fps)}
+        if (session == proposed) return
+        proposed = session
         executor.execute { sync() }
     }
     fun stop() {
@@ -69,7 +71,7 @@ object Channel {
                 else -> "load"
             }
             val request = JSONObject().put("v", 1).put("seq", ++sequence).put("op", op)
-            if (op == "load") request.put("profile", JSONObject(requireNotNull(requested)))
+            if (op == "load") request.put("profile", JSONObject(requireNotNull(requested).profile)).put("fps",requested.fps)
             val bytes = request.toString().toByteArray()
             DataOutputStream(client.outputStream).apply { writeInt(bytes.size); write(bytes); flush() }
             val reader = DataInputStream(client.inputStream)

@@ -37,6 +37,6 @@ fun Context.telemetry():String{
     }
     val peak=Channel.status?.optLong("peak_us")?:0
     val eventCount=Channel.status?.optLong("events")?:0
-    val fps=if(CanvasActivity.visible)"画布 ${CanvasActivity.canvasFps} FPS" else "游戏 FPS 未知"
+    val fps=if(CanvasActivity.visible)"画布 ${CanvasActivity.canvasFps} FPS" else Channel.status?.optInt("fps",0)?.takeIf{it>0}?.let{"游戏 $it FPS"} ?: "游戏 FPS —"
     return " $fps  ·  电量 $percent%  ·  $network  ·  输入 $eventCount  ·  峰值 $peak μs "
 }

@@ -28,7 +28,7 @@ build_arch() {
 }
 build_arch aarch64-linux-android arm64-v8a
 build_arch armv7-linux-androideabi armeabi-v7a
-if [[ -n "${FLOWMAP_KEYSTORE:-}" ]]; then
+if [[ "${FLOWMAP_RELEASE:-0}" == 1 ]]; then
   variant=release
   task=assembleRelease
 else
@@ -37,8 +37,13 @@ else
 fi
 gradle --no-daemon -p android ":app:$task" --stacktrace
 apk="dist/FlowMap-$variant.apk"
-cp "android/app/build/outputs/apk/$variant/app-$variant.apk" "$apk"
-"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+if [[ "$variant" == release ]]; then
+  apk=dist/FlowMap-unsigned.apk
+  cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
+else
+  cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+  "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+fi
 python3 - "$apk" <<'PY'
 import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
@@ -49,4 +54,4 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert not any('panda' in n.lower() for n in z.namelist())
 PY
 cp scripts/activate.{py,cmd,command} dist/
-(cd dist && shasum -a 256 "FlowMap-$variant.apk" > SHA256SUMS)
+(cd dist && shasum -a 256 "${apk##*/}" > SHA256SUMS)

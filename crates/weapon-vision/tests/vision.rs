@@ -221,3 +221,70 @@ fn calibration_rejects_identical_slots_or_mislabeled_guns() {
     r.add(class(1), frame(&clean(0))).unwrap();
     assert!(r.check_calibration().is_err());
 }
+
+#[test]
+fn calibrated_gold_rejects_ambiguous_and_unlit_slots_and_handles_padding() {
+    use config_schema::weapon::Vision;
+    let mut bank = Recognizer::new(Vision {
+        align_icons: true,
+        gold_strip: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let (w, h, stride) = (320, 96, 320 * 4 + 28);
+    let area = |x: usize, y: usize, width: usize, height: usize| Roi {
+        x: x as f32 / w as f32,
+        y: y as f32 / h as f32,
+        width: width as f32 / w as f32,
+        height: height as f32 / h as f32,
+    };
+    let marker = area(16, 6, 288, 10);
+    let layout = HudLayout {
+        primary: area(24, 24, 128, 48),
+        secondary: area(168, 24, 128, 48),
+        active_marker: Some(marker),
+        ads_marker: None,
+    };
+    let image = |mask: usize| {
+        let mut buf = vec![30u8; stride * h];
+        for side in 0..2 {
+            if mask & (1 << side) != 0 {
+                for x in 24 + 144 * side..152 + 144 * side {
+                    let i = 10 * stride + x * 4;
+                    buf[i..i + 4].copy_from_slice(&[245, 206, 35, 255]);
+                }
+            }
+            for (i, v) in clean(side).into_iter().enumerate() {
+                let j = (24 + i / WIDTH) * stride + 4 * (24 + 144 * side + i % WIDTH);
+                buf[j..j + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        buf
+    };
+    for i in 0..2 {
+        let buf = image(1 << i);
+        let f = Frame::rgba(&buf, w, h, stride).unwrap();
+        bank.add(
+            if i == 0 {
+                Label::Primary
+            } else {
+                Label::Secondary
+            },
+            f.crop(marker).unwrap(),
+        )
+        .unwrap();
+        bank.add(class(i), frame(&clean(i))).unwrap();
+    }
+    bank.check_calibration().unwrap();
+    for (mask, id) in ["", "fixture_0", "fixture_1", ""].into_iter().enumerate() {
+        let buf = image(mask);
+        let f = Frame::rgba(&buf, w, h, stride).unwrap();
+        let p = bank.probe(f, &layout, id);
+        assert_eq!(p.correct, 25, "mask={mask}, {p:?}");
+        assert_eq!(p.no_slot, if id.is_empty() { 25 } else { 0 });
+        if mask == 1 {
+            assert_eq!(bank.probe(f, &layout, "fixture_1").wrong, 25);
+            assert!(bank.add(Label::Secondary, f.crop(marker).unwrap()).is_err());
+        }
+    }
+}

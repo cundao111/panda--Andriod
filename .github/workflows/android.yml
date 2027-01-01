@@ -28,6 +28,7 @@ jobs:
           cargo check --locked --workspace --all-targets
           cargo test --locked --workspace
           cargo run --locked --release -p weapon-vision --example vision_bench -- 1000
+          cargo run --locked --release -p weapon-vision --example vision_bench -- 1000 --aligned
           demo="$RUNNER_TEMP/vision-demo"
           cargo run --locked --release -p weapon-vision --example vision_bench -- --demo "$demo"
           cargo run --locked --release -p weapon-vision --example recognize -- eval "$demo/config.json" "$demo" "$demo/cases.json"

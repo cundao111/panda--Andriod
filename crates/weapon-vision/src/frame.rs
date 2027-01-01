@@ -203,3 +203,61 @@ impl Image {
         })
     }
 }
+
+impl Frame<'_> {
+    /// Compare the top border of two adjacent slots. Count supported columns per row,
+    /// requiring a luminance drop below the line as well as a saturated accent.
+    pub(crate) fn gold(&self) -> Option<(usize, f32)> {
+        if self.channels < 3 || self.width < 32 || self.height < 4 || self.width < self.height * 3 {
+            return None;
+        }
+        let mut hits = [0u32; 2];
+        let n = self.width.min(256) / 2;
+        let rows = self.height.min(48);
+        for (side, count) in hits.iter_mut().enumerate() {
+            let mut strong = 0;
+            for row in 0..rows {
+                let y = row * self.height / rows;
+                let mut line = 0;
+                for col in 0..n {
+                    let x = (side * n + col) * self.width / (2 * n);
+                    let i = y * self.stride + x * self.channels;
+                    let (r, g, b) = (self.data[i], self.data[i + 1], self.data[i + 2]);
+                    let chroma = r.min(g).saturating_sub(b);
+                    if (self.channels != 4 || self.data[i + 3] > 160)
+                        && r >= 80
+                        && g >= 75
+                        && chroma >= 10
+                        && r.abs_diff(g) <= 84
+                    {
+                        let edge = self
+                            .pixel(x, y)
+                            .saturating_sub(self.pixel(x, (y + 3).min(self.height - 1)));
+                        if edge > 16 {
+                            line += 1;
+                        }
+                        if chroma >= 50 && r >= 160 {
+                            strong += 1
+                        }
+                    }
+                }
+                *count = (*count).max(line);
+            }
+            if strong < 3 {
+                *count = 0
+            }
+        }
+        let side = usize::from(hits[1] > hits[0]);
+        if hits[side] * 100 < n as u32 * 30 {
+            return None;
+        }
+        Some((side, hits[side] as f32 / (hits[0] + hits[1]) as f32))
+    }
+}
+
+impl Frame<'_> {
+    pub(crate) fn shift(self, r: &mut Roi, x: i32, y: i32) {
+        r.x += x as f32 / self.width as f32;
+        r.y += y as f32 / self.height as f32;
+    }
+}

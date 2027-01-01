@@ -44,11 +44,12 @@ struct Signature {
     body: Rows,
     edge: Rows,
     expanded: Rows,
+    aligned: bool,
     area: u32,
     perimeter: u32,
 }
 impl Signature {
-    fn extract(frame: Frame<'_>) -> Option<Self> {
+    fn extract(frame: Frame<'_>, align: bool) -> Option<Self> {
         let mut gray = [0; WIDTH * HEIGHT];
         let (low, high) = frame.normalize(&mut gray)?;
         if high.saturating_sub(low) < 32 {
@@ -63,6 +64,10 @@ impl Signature {
                 *row = (*row << 1) | u128::from(v as u32 >= cutoff);
             }
             area += row.count_ones();
+        }
+        if align {
+            Self::align(&mut body)?;
+            area = body.iter().map(|v| v.count_ones()).sum();
         }
         if !(56..=3900).contains(&area) {
             return None;
@@ -92,11 +97,47 @@ impl Signature {
             expanded,
             body,
             edge,
+            aligned: align,
             area,
             perimeter,
         })
     }
 
+    /// Align on foreground mass, not the crop border. The lower left of the
+    /// selected icon overlaps the ammunition counter in this HUD layout.
+    fn align(body: &mut Rows) -> Option<()> {
+        let mut mass = 0;
+        let mut sx = 0;
+        let mut sy = 0;
+        for (y, word) in body.iter_mut().enumerate() {
+            if y >= HEIGHT * 3 / 5 {
+                *word &= u128::MAX >> 42;
+            }
+            // Remove isolated compression speckles without eroding thin barrels.
+            *word &= (*word << 1) | (*word >> 1);
+            let mut bits = *word;
+            while bits != 0 {
+                mass += 1;
+                sx += bits.trailing_zeros() as i32;
+                sy += y as i32;
+                bits &= bits - 1;
+            }
+        }
+        if !(160..=3300).contains(&mass) {
+            return None;
+        }
+        let dx = 56 - (sx + mass / 2) / mass;
+        let dy = 20 - (sy + mass / 2) / mass;
+        if dx.abs() > 24 || dy.abs() > 15 {
+            return None;
+        }
+        let orig = *body;
+        for (y, line) in body.iter_mut().enumerate() {
+            let bits = orig.get((y as i32 - dy) as usize).copied().unwrap_or(0);
+            *line = if dx < 0 { bits >> -dx } else { bits << dx };
+        }
+        Some(())
+    }
     fn score(&self, other: &Self) -> f32 {
         let total = (self.area + other.area) as f32;
         let outer = self.area.max(other.area) as f32;
@@ -144,30 +185,52 @@ impl Signature {
             t += (shift(self.expanded[i + a]) & other.body[i + b]).count_ones();
         }
         let missing = (1. - q as f32 / self.area as f32).max(1. - t as f32 / other.area as f32);
-        best.min((1. - 2.0 * missing).max(0.))
+        let coverage = (1.0 - 2.0 * missing).max(0.);
+        let raw = best.min(coverage);
+        if self.aligned {
+            // Small, compressed HUD glyphs lose exact edges. Respect the
+            // bidirectional coverage cap and only blend near a plausible match.
+            let weight = ((raw - 0.70) * 4.).clamp(0., 0.36);
+            raw + weight * (coverage - raw)
+        } else {
+            raw
+        }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Bank(Vec<(Label, Vec<Signature>)>);
 impl Bank {
-    pub fn add(&mut self, label: Label, image: Frame<'_>) -> Result<(), String> {
-        let signature = Signature::extract(image).ok_or("图标过小、对比度不足或轮廓无效")?;
+    pub fn add(
+        &mut self,
+        label: Label,
+        image: Frame<'_>,
+        aligned: Option<&mut Bank>,
+    ) -> Result<(), String> {
+        let err = "图标过小、对比度不足或轮廓无效";
+        let raw = Signature::extract(image, false).ok_or(err)?;
+        if let Some(bank) = aligned {
+            let shifted = Signature::extract(image, true).ok_or(err)?;
+            bank.insert(label.clone(), shifted);
+        }
+        self.insert(label, raw);
+        Ok(())
+    }
+    fn insert(&mut self, label: Label, signature: Signature) {
         if let Some((_, images)) = self.0.iter_mut().find(|(l, _)| *l == label) {
             images.push(signature)
         } else {
             self.0.push((label, vec![signature]))
         }
-        Ok(())
     }
     pub fn contains(&self, label: &Label) -> bool {
         self.0.iter().any(|(l, _)| l == label)
     }
-    pub fn classify(&self, frame: Frame<'_>, settings: &Vision) -> Decision<'_> {
+    pub fn classify(&self, frame: Frame<'_>, settings: &Vision, align: bool) -> Decision<'_> {
         if self.0.is_empty() {
             return Decision::reject(Reject::NoTemplates);
         }
-        let Some(s) = Signature::extract(frame) else {
+        let Some(s) = Signature::extract(frame, align) else {
             return Decision::reject(Reject::InsufficientDetail);
         };
         self.compare(&s, settings)

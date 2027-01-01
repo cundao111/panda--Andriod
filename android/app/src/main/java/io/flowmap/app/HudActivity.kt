@@ -74,10 +74,28 @@ class HudActivity:Activity(){
         setContentView(scroll)
         body.item(label("武器栏校准",24,ink,true))
         body.item(label(store.name(pkg,slot)+"  ·  "+pkg,13,sea))
+        val vision=cfg.obj("vision")
+        val fresh=states.length()==0 && guns().none{(it.optJSONArray("templates")?.length() ?: 0)>0}
+        for((key,title) in listOf("align_icons" to "白色枪形对齐 · 抑制左下角弹量","gold_strip" to "横排双槽 · 黄色顶边识别")){
+            val enable=vision.optBoolean(key,fresh && pkg=="com.tencent.tmgp.pubgmhd")
+            vision.put(key,enable)
+            body.item(Switch(this).apply{
+                text=title;setTextColor(ink);isChecked=enable
+                setOnCheckedChangeListener{_,value->vision.put(key,value)}
+            })
+        }
+        body.item(label("黄色顶边模式请用一条窄横框跨过两个武器槽的上边线，左右各占一半。线下保留至少 4 像素暗底。竖排或其他颜色请关闭此模式。",13,muted))
         body.item(label("① 选一张完整游戏截图。依次框住两个亮色枪械图标，避开数字和边框。再用一个固定框圈住能区分两种选中状态的高亮条。",14))
         body.row(btn("选择截图",true){
             if(ready())startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),31)
         },btn("试识别"){runBank(false)})
+        body.item(btn("偏移测试 · 选择截图实际枪名"){
+            val rows=guns()
+            AlertDialog.Builder(this).setTitle("这张图实际手持什么？")
+                .setItems((listOf("未知 / 空手 / 遮挡")+rows.map{it.getString("name")}).toTypedArray()){_,i->
+                    runBank(false,if(i==0)"" else rows[i-1].getString("id"))
+                }.show()
+        })
         val menu=Spinner(this).apply {
             adapter=ArrayAdapter(this@HudActivity,android.R.layout.simple_spinner_dropdown_item,labels.values.toList())
             onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
@@ -108,6 +126,11 @@ class HudActivity:Activity(){
         })
         body.item(label("④ 允许系统共享目标游戏画面。整个屏幕共享可能包含其他可见内容。只在本机处理，不保存实时画面。退出游戏、停止共享或点击采集通知即可结束。",14))
         body.item(btn("保存并授权启动游戏",true){runBank(true)})
+        body.item(btn("查看上次采集统计"){
+            AlertDialog.Builder(this).setTitle("当前布局 · 上次正常结束的采集")
+                .setMessage(store.prefs.getString("hudStats:$pkg:$slot","暂无记录"))
+                .setPositiveButton("知道了",null).show()
+        })
         body.item(btn("返回枪械设置"){finish()})
         refresh()
     }
@@ -224,7 +247,7 @@ class HudActivity:Activity(){
             }
         }
     }
-    private fun runBank(launch:Boolean){
+    private fun runBank(launch:Boolean,expected:String?=null){
         if(!ready())return
         if(launch){
             if(!cfg.optBoolean("enabled")){toast("请先返回启用枪械灵敏度");return}
@@ -243,7 +266,8 @@ class HudActivity:Activity(){
                     val bytes=ByteBuffer.allocateDirect(b.byteCount)
                     b.copyPixelsToBuffer(bytes)
                     bytes.rewind()
-                    requireNotNull(Bridge.readHud(bytes,b.width,b.height,b.rowBytes))
+                    if(expected!=null) requireNotNull(Bridge.probeHud(bytes,b.width,b.height,b.rowBytes,expected))
+                    else requireNotNull(Bridge.readHud(bytes,b.width,b.height,b.rowBytes))
                 }
             } finally {Bridge.clearHud()}
         }){result->
@@ -252,6 +276,17 @@ class HudActivity:Activity(){
                 startActivityForResult(manager.createScreenCaptureIntent(),32)
             } else {
                 val r=JSONObject(result)
+                if(expected!=null){
+                    val verdict=when{
+                        r.getInt("wrong")>0->"出现误选，请重新校准。"
+                        r.getInt("outside")>0->"选区靠近边界，建议留出余量。"
+                        r.getInt("no_slot")>0 && expected.isNotEmpty()->"请检查高亮条和两个槽的位置。"
+                        r.getInt("rejected")>0->"建议补充其他画质下的图标。"
+                        else->"请继续用其他场次的截图验证。"
+                    }
+                    message("同一张图 ±2 像素共 25 个位置\n符合 ${r.getInt("correct")} · 误选 ${r.getInt("wrong")} · 拒绝 ${r.getInt("rejected")} · 越界 ${r.getInt("outside")}\n$verdict")
+                    return@background
+                }
                 val gun=guns().find{it.getString("id")==r.getString("id")}?.getString("name") ?: "未知 · 回退全局"
                 message(String.format(Locale.ROOT,"%s   槽位 %d   标记 %.3f   图标 %.3f   分差 %.3f",
                     gun,r.getInt("slot"),r.getDouble("marker"),r.getDouble("score"),r.getDouble("margin")))

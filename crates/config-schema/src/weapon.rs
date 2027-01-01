@@ -143,6 +143,8 @@ pub struct StateTemplates {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Vision {
+    pub align_icons: bool,
+    pub gold_strip: bool,
     pub min_score: f32,
     pub min_margin: f32,
     pub states: StateTemplates,
@@ -150,6 +152,8 @@ pub struct Vision {
 impl Default for Vision {
     fn default() -> Self {
         Self {
+            align_icons: false,
+            gold_strip: false,
             min_score: 0.84,
             min_margin: 0.055,
             states: StateTemplates::default(),

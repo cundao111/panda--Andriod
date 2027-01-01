@@ -40,6 +40,10 @@ class CaptureService : Service() {
     private var postedSession=0L
     private var postedEnabled=false
     private var misses=0
+    private val stats=HudMetrics()
+    private var connectedAt=0L
+    private var confirmStarted=false
+    private var checkAt=0L
     private var pkg=""
     private var slot=-1
     private var config=""
@@ -78,7 +82,7 @@ class CaptureService : Service() {
             config=cfg.toString()
             debug=cfg.optJSONObject("debug")?.optBoolean("enabled")==true
             interval=(cfg.optJSONObject("recognition")?.optLong("poll_interval_ms",1500) ?: 1500L).coerceIn(500L,30000L)
-            plan=HudPlan(interval)
+            plan=HudPlan(interval,cfg.optJSONObject("recognition")?.optLong("result_ttl_ms",2500L) ?: 2500L)
             val grant=requireNotNull(intent.getParcelableExtra<Intent>("grant"))
             val mp=requireNotNull(getSystemService(MediaProjectionManager::class.java)!!.getMediaProjection(Activity.RESULT_OK,grant))
             projection=mp
@@ -102,6 +106,7 @@ class CaptureService : Service() {
                 reportedSize=HudBox.scaled(width,height)
                 if(size.first>0 && reportedSize!=size) guarded {
                     detach()
+                    plan.discardCandidate()
                     schedule(160)
                 }
             }
@@ -168,7 +173,9 @@ class CaptureService : Service() {
     }
     private fun detach(){
         worker.removeCallbacks(timeout)
+        worker.removeCallbacks(retryStill)
         if(armed) {
+            stats.connectedMs+=SystemClock.elapsedRealtime()-connectedAt
             armed=false
             display?.surface=null
         }
@@ -180,10 +187,16 @@ class CaptureService : Service() {
         return status.optLong("session")==plan.session && status.optBoolean("enabled") &&
             vision.optBoolean("auto") && vision.optLong("revision")==plan.revision
     }
+    // Static screens may not produce another buffer. Request a single fresh
+    // attachment after a bounded wait, never use the previous frame twice.
+    private val retryStill=Runnable {guarded {
+        if(armed && plan.pending){detach();schedule(10)}
+    }}
     private val take=Runnable {guarded {acquire()}}
     private val timeout=Runnable {guarded {
         if(armed){
             detach()
+            stats.timeouts++
             if(++misses>=3) end("屏幕未返回有效图像，已停止共享")
             else deliver("",0,0.0,0.0)
         }
@@ -209,6 +222,10 @@ class CaptureService : Service() {
         source.acquireLatestImage()?.close()
         armed=true
         started=SystemClock.elapsedRealtime()
+        connectedAt=started
+        if(!plan.pending) checkAt=started
+        confirmStarted=plan.pending
+        stats.attachments++
         if(display==null) display=requireNotNull(projection?.createVirtualDisplay("FlowMap HUD",size.first,size.second,
             density,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,source.surface,null,worker))
         else display?.surface=source.surface
@@ -221,21 +238,29 @@ class CaptureService : Service() {
             if(!valid()){detach();schedule(300);return}
             if(image.timestamp>0 && image.timestamp<=lastTime) return
             if(image.timestamp>0) lastTime=image.timestamp
-            detach()
+            if(!plan.fresh(SystemClock.elapsedRealtime()))return
             misses=0
             val plane=image.planes.first()
             check(plane.pixelStride==4 && plane.buffer.isDirect){"不支持的共享像素格式"}
             val t=System.nanoTime()
             val result=JSONObject(requireNotNull(Bridge.readHud(plane.buffer.slice(),image.width,image.height,plane.rowStride)))
             val elapsed=(System.nanoTime()-t)/1e6
+            stats.sample(elapsed)
             deliver(result.getString("id"),result.getInt("slot"),result.getDouble("score"),elapsed)
         }
     }
     private fun deliver(id:String,position:Int,score:Double,ms:Double){
-        if(!valid()) {schedule(300);return}
+        if(!valid()) {detach();schedule(300);return}
         val accepted=plan.decide(id,position,SystemClock.elapsedRealtime())
-        if(accepted==null) {schedule(48);return}
-        info=String.format(Locale.ROOT,"%s · %d 号位 · %.3f · %.2f ms",accepted.ifEmpty{"全局"},position,score,ms)
+        if(accepted==null) {
+            if(armed && !confirmStarted) worker.postDelayed(retryStill,90)
+            else {detach();schedule(40)}
+            return
+        }
+        detach()
+        stats.decision(accepted,SystemClock.elapsedRealtime()-checkAt)
+
+        info=String.format(Locale.ROOT,"%s · 槽 %d · %.3f · %.2f ms\n匹配 %d 帧 · 超时 %d 次",accepted.ifEmpty{"全局"},position,score,ms,stats.frames,stats.timeouts)
         if(debug) android.util.Log.d("FlowMapHUD",info)
         Channel.observe(this,plan.session,plan.revision,accepted,started)
         schedule(interval)
@@ -257,11 +282,17 @@ class CaptureService : Service() {
         main.removeCallbacksAndMessages(null)
         worker.removeCallbacksAndMessages(null)
         worker.post {
+            runCatching {detach()}
             runCatching {display?.release()}
             runCatching {reader?.close()}
             runCatching {projection?.unregisterCallback(callback)}
             runCatching {projection?.stop()}
             runCatching {Bridge.clearHud()}
+            if(pkg.isNotBlank() && stats.attachments>0) {
+                val report=stats.summary()
+                Store(this).prefs.edit().putString("hudStats:$pkg:$slot",report).apply()
+                if(debug) android.util.Log.d("FlowMapHUD",report)
+            }
             thread.quitSafely()
         }
         super.onDestroy()

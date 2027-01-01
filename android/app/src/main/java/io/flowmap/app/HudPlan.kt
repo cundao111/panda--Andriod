@@ -32,7 +32,15 @@ object HudBox {
 }
 
 /** Single-thread ticket scheduling. A revision changes on a key edge or accepted observation. */
-class HudPlan(private val interval:Long) {
+class HudPlan(private val interval:Long,private val ttl:Long=2500L) {
+    private var stable=0
+    private var blanks=0
+    private var confirmedAt=0L
+    private var next=interval
+    val pending get()=candidate!=null
+    fun discardCandidate(){candidate=null}
+    fun fresh(now:Long)=candidate==null || now-candidateAt>=32
+
     var session=0L
         private set
     var revision=-1L
@@ -42,19 +50,21 @@ class HudPlan(private val interval:Long) {
     private var last=""
     private var candidateAt=0L
     fun reset() {
-        session=0; revision=-1; expected=-1; candidate=null; last=""
+        stable=0; blanks=0; confirmedAt=0; next=interval; session=0; revision=-1; expected=-1; candidate=null; last=""
     }
     // Null means no changes to an already scheduled capture.
     fun update(s:Long,r:Long,wait:Long):Long? {
         if (s==session && r==revision) return null
         val ack=s==session && r==expected && wait==0L
-        if (!ack) last=""
+        if (!ack) {last="";stable=0;blanks=0;next=interval}
         session=s; revision=r; expected=-1; candidate=null
-        return if(ack) interval else wait.coerceIn(0L,2000L)+5
+        return if(ack) next else wait.coerceIn(0L,2000L)+5
     }
     // A new weapon requires two matching fresh frames. Unknown falls back immediately.
     fun decide(id:String,slot:Int,now:Long):String? {
         val key=if(slot in 1..2 && id.isNotEmpty()) "$slot/$id" else ""
+        if(now-confirmedAt>=ttl){last="";stable=0}
+        val previous=last
         if(key.isNotEmpty() && key!=last && candidate==null) {
             candidate=key;candidateAt=now;return null
         }
@@ -63,7 +73,59 @@ class HudPlan(private val interval:Long) {
             else -> key
         }
         candidate=null
+        if(last.isEmpty()){
+            stable=0
+            blanks++
+            next=when(blanks){
+                1->minOf(240L,interval)
+                2,3->interval
+                else->maxOf(interval,3000L)
+            }
+        }else{
+            confirmedAt=now
+            stable=if(previous==last)stable+1 else 1
+            blanks=0
+            // Keep time for acquisition, IPC and an independent TTL fallback.
+            next=if(stable>=3) maxOf(interval,minOf(ttl-600L,interval+400L)) else interval
+        }
         expected=revision+1
         return if(last.isEmpty()) "" else id
+    }
+}
+
+/** Bounded aggregate diagnostics. No images, key events or weapon history. */
+class HudMetrics {
+    var connectedMs=0L
+    var attachments=0L
+    var timeouts=0L
+    var frames=0L
+        private set
+    private var decisions=0L
+    private var unknown=0L
+    private val match=LongArray(401)
+    private val latency=LongArray(1001)
+    fun sample(ms:Double){
+        frames++
+        match[kotlin.math.ceil(ms*20).toInt().coerceIn(0,400)]++
+    }
+    fun decision(id:String,elapsed:Long){
+        decisions++
+        if(id.isEmpty())unknown++
+        latency[elapsed.coerceIn(0L,1000L).toInt()]++
+    }
+    private fun p99(h:LongArray,n:Long):Int {
+        var sum=0L
+        for(i in h.indices){
+            sum+=h[i]
+            if(sum*100>=n*99)return i
+        }
+        return h.lastIndex
+    }
+    fun summary():String{
+        val m=p99(match,frames)
+        val t=p99(latency,decisions)
+        val a=if(m==400)"≥19.95" else (m/20.0).toString()
+        val b=if(t==1000)"≥1000" else t.toString()
+        return "输出连接 $attachments 次 · 累计 $connectedMs ms\n匹配 $frames 帧 · 超时 $timeouts 次\n判定 $decisions 次 · 回退 $unknown 次\n匹配 P99 约 $a ms\n取样到判定 P99 约 $b ms\n含确认等待，不含触发前等待、IPC 回包和游戏渲染。回退次数无法表示准确率。"
     }
 }

@@ -16,6 +16,7 @@ object Bridge {
     @JvmStatic external fun validateWeapons(layout:String, weapons:String):String?
     @JvmStatic external fun prepareHud(json:String,pkg:String,root:String):String?
     @JvmStatic external fun readHud(image:java.nio.ByteBuffer,width:Int,height:Int,stride:Int):String?
+    @JvmStatic external fun probeHud(image:java.nio.ByteBuffer,width:Int,height:Int,stride:Int,expected:String):String?
     @JvmStatic external fun clearHud()
     @JvmStatic external fun convertLegacy(raw:String,pkg:String,scan:Int,width:Int,height:Int):String?
 

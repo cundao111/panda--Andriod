@@ -211,33 +211,21 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_readHud(
     let result = HUD.with(|cell| {
         let borrowed = cell.borrow();
         let (bank, layout) = borrowed.as_ref()?;
-        let size = env.get_direct_buffer_capacity(&buffer).ok()?;
-        let ptr = env.get_direct_buffer_address(&buffer).ok()?;
-        if ptr.is_null() || size == 0 || size > isize::MAX as usize {
-            return None;
-        }
-        // SAFETY: Bridge receives a direct ByteBuffer.slice() from the owning
-        // thread. Image.use keeps the acquired image alive and read-only until
-        // this synchronous call returns. Only the checked capacity is borrowed;
-        // neither the buffer nor the Frame is retained by the recognizer.
-        let bytes = unsafe { std::slice::from_raw_parts(ptr, size) };
-        let frame =
-            weapon_vision::Frame::rgba(bytes, width as usize, height as usize, stride as usize)?;
-        let h = bank.hud(frame, layout);
-        let id = match h.held.label {
-            Some(Label::Weapon(id)) => id.as_str(),
-            _ => "",
-        };
-        let slot = match h.slot.label {
-            Some(Label::Primary) => 1,
-            Some(Label::Secondary) => 2,
-            _ => 0,
-        };
-        Some(
+        with_frame(&env, &buffer, width, height, stride, |frame| {
+            let h = bank.hud(frame, layout);
+            let id = match h.held.label {
+                Some(Label::Weapon(id)) => id.as_str(),
+                _ => "",
+            };
+            let slot = match h.slot.label {
+                Some(Label::Primary) => 1,
+                Some(Label::Secondary) => 2,
+                _ => 0,
+            };
             serde_json::json!({"id":id,"slot":slot,"score":h.held.score,
             "marker":h.slot.score,"margin":h.held.score-h.held.runner_up})
-            .to_string(),
-        )
+            .to_string()
+        })
     });
     result
         .and_then(|v| env.new_string(v).ok())
@@ -247,4 +235,53 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_readHud(
 #[no_mangle]
 pub extern "system" fn Java_io_flowmap_app_Bridge_clearHud(_env: JNIEnv, _class: JClass) {
     HUD.with(|cell| cell.replace(None));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_flowmap_app_Bridge_probeHud(
+    mut env: JNIEnv,
+    _class: JClass,
+    buffer: JByteBuffer,
+    width: jint,
+    height: jint,
+    stride: jint,
+    expected: JString,
+) -> jstring {
+    let Ok(expected) = env.get_string(&expected).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let result=HUD.with(|cell|{
+        let borrowed=cell.borrow();
+        let (bank,layout)=borrowed.as_ref()?;
+        with_frame(&env,&buffer,width,height,stride,|frame|{
+            let p=bank.probe(frame,layout,&expected);
+            serde_json::json!({"correct":p.correct,"wrong":p.wrong,"rejected":p.rejected,"outside":p.outside,"no_slot":p.no_slot}).to_string()
+        })
+    });
+    result
+        .and_then(|v| env.new_string(v).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+fn with_frame(
+    env: &JNIEnv,
+    buffer: &JByteBuffer,
+    width: jint,
+    height: jint,
+    stride: jint,
+    read: impl FnOnce(weapon_vision::Frame<'_>) -> String,
+) -> Option<String> {
+    let size = env.get_direct_buffer_capacity(buffer).ok()?;
+    let ptr = env.get_direct_buffer_address(buffer).ok()?;
+    if ptr.is_null() || size == 0 || size > isize::MAX as usize {
+        return None;
+    }
+    // SAFETY: Bridge receives a direct ByteBuffer.slice() from the owning
+    // thread. Image.use or a locally owned direct screenshot buffer keeps the pixels alive until
+    // this synchronous call returns. Only the checked capacity is borrowed;
+    // neither the buffer nor the Frame is retained by the recognizer.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, size) };
+    let frame =
+        weapon_vision::Frame::rgba(bytes, width as usize, height as usize, stride as usize)?;
+    Some(read(frame))
 }

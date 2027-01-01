@@ -18,7 +18,7 @@ class HudPlanTest {
         assertNull(p.update(10,1,40))
         assertNull(p.decide("a",1,220))
         assertEquals("",p.decide("b",2,280))
-        assertEquals(1500L,p.update(10,2,0))
+        assertEquals(240L,p.update(10,2,0))
         assertNull(p.decide("a",1,1800))
         assertEquals("a",p.decide("a",1,1870))
         assertEquals(1500L,p.update(10,3,0))
@@ -49,5 +49,50 @@ class HudPlanTest {
         }
         assertEquals("a",p.decide("a",1,100060))
         assertEquals(1500L,p.update(1,100001,0))
+    }
+    @Test fun stableResultsSlowDownButKeyEdgesAreImmediate(){
+        val p=HudPlan(1500)
+        p.update(1,2,0)
+        assertNull(p.decide("a",1,100))
+        assertFalse(p.fresh(125))
+        assertTrue(p.fresh(132))
+        assertEquals("a",p.decide("a",1,136))
+        var now=136L
+        for(rev in 3L..30002L){
+            val delay=requireNotNull(p.update(1,rev,0))
+            assertEquals(if(rev<5)1500L else 1900L,delay)
+            now+=delay+30
+            assertEquals("a",p.decide("a",1,now))
+        }
+        assertEquals(80L,p.update(1,30004,75))
+        assertNull(p.decide("a",1,now+100))
+        p.discardCandidate()
+        assertNull(p.decide("a",1,now+150))
+        assertEquals("",p.decide("",0,now+200))
+    }
+    @Test fun prolongedUnknownBacksOffAndNeverReusesOldConfirmation(){
+        val p=HudPlan(1500)
+        p.update(1,1,0)
+        for(rev in 2L..10001L){
+            assertEquals("",p.decide("",0,rev*3000))
+            val delay=p.update(1,rev,0)
+            assertEquals(when(rev){2L->240L;3L,4L->1500L;else->3000L},delay)
+        }
+        assertEquals(5L,p.update(1,10003,0))
+        assertNull(p.decide("b",2,40000000))
+        assertEquals("b",p.decide("b",2,40000040))
+        p.update(1,10004,0)
+        assertNull(p.decide("b",2,40003000))
+    }
+    @Test fun boundedDiagnosticsTrackTails(){
+        val m=HudMetrics()
+        repeat(10000){
+            m.sample(if(it<9900)0.38 else 22.0)
+            m.decision(if(it<500)"" else "private_name",if(it<9900)44 else 5000)
+        }
+        assertTrue(m.summary().contains("0.4 ms"))
+        assertTrue(m.summary().contains("44 ms"))
+        assertTrue(m.summary().contains("回退 500 次"))
+        assertFalse(m.summary().contains("private_name"))
     }
 }

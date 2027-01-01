@@ -40,7 +40,20 @@ fn main() {
         .map(|s| s.parse::<usize>().unwrap())
         .unwrap_or(5000);
     assert!((100..=100000).contains(&n));
-    hud_replay(n);
+    hud_replay(n, false);
+    hud_replay(n, true);
+    let align = std::env::args().nth(2).as_deref() == Some("--aligned");
+    let settings = config_schema::weapon::Vision {
+        align_icons: align,
+        ..Default::default()
+    };
+    let bank = |count: usize| {
+        let mut r = weapon_vision::Recognizer::new(settings.clone()).unwrap();
+        for i in 0..count {
+            r.add(class(i % 8), frame(&clean(i % 8))).unwrap()
+        }
+        r
+    };
     let bank8 = bank(8);
     let (mut correct, mut wrong, mut rejected, mut false_positives) = (0, 0, 0, 0);
     for id in 0..8 {
@@ -84,7 +97,7 @@ fn main() {
     // More demanding open-set check: remove the matching class entirely.
     let mut unseen = 0;
     for hidden in 0..8 {
-        let mut r = weapon_vision::Recognizer::new(Default::default()).unwrap();
+        let mut r = weapon_vision::Recognizer::new(settings.clone()).unwrap();
         for i in 0..8 {
             if i != hidden {
                 r.add(class(i), frame(&clean(i))).unwrap()
@@ -223,7 +236,7 @@ fn demo(dir: String) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Synthetic ImageReader-like layout. Both guns remain visible even when the
 /// independent slot marker is obscured. Row padding must never enter the ROI.
-fn hud_replay(runs: usize) {
+fn hud_replay(runs: usize, gold: bool) {
     use config_schema::weapon::{HudLayout, Roi};
     use weapon_vision::{Label, HEIGHT, WIDTH};
     let (w, h) = (1920, 864);
@@ -239,13 +252,54 @@ fn hud_replay(runs: usize) {
     let layout = HudLayout {
         primary: roi(regions[0]),
         secondary: roi(regions[1]),
-        active_marker: Some(roi(regions[2])),
+        active_marker: Some(if gold {
+            Roi {
+                x: 864. / w as f32,
+                y: 650. / h as f32,
+                width: 320. / w as f32,
+                height: 12. / h as f32,
+            }
+        } else {
+            roi(regions[2])
+        }),
         ads_marker: None,
     };
-    let mut r = bank(32);
+    let mut r = if gold {
+        let mut r = weapon_vision::Recognizer::new(config_schema::weapon::Vision {
+            align_icons: true,
+            gold_strip: true,
+            ..Default::default()
+        })
+        .unwrap();
+        for i in 0..32 {
+            r.add(class(i % 8), frame(&clean(i % 8))).unwrap()
+        }
+        r
+    } else {
+        bank(32)
+    };
+    let stripe = |side: usize| {
+        let mut strip = vec![50; 320 * 12 * 4];
+        for x in 0..320 {
+            if x / 160 == side {
+                let i = 4 * (320 * 4 + x);
+                strip[i..i + 4].copy_from_slice(&[238, 202, 62, 255]);
+            }
+        }
+        strip
+    };
+    let borders = [stripe(0), stripe(1), stripe(2)];
     let markers = [clean(5), clean(7), vec![33; WIDTH * HEIGHT]];
-    r.add(Label::Primary, frame(&markers[0])).unwrap();
-    r.add(Label::Secondary, frame(&markers[1])).unwrap();
+    if gold {
+        for (n, label) in [Label::Primary, Label::Secondary].into_iter().enumerate() {
+            r.add(label, Frame::rgba(&borders[n], 320, 12, 320 * 4).unwrap())
+                .unwrap();
+        }
+    } else {
+        r.add(Label::Primary, frame(&markers[0])).unwrap();
+        r.add(Label::Secondary, frame(&markers[1])).unwrap();
+    }
+    r.check_calibration().unwrap();
     let paint = |surface: &mut [u8], (x, y): (usize, usize), img: &[u8]| {
         for (dy, line) in img.as_chunks::<WIDTH>().0.iter().enumerate() {
             let at = (y + dy) * pitch + 4 * x;
@@ -265,7 +319,14 @@ fn hud_replay(runs: usize) {
     let expected = [Some(class(0)), Some(class(1)), None];
     for i in 0..runs {
         let index = i % 3;
-        paint(&mut surface, regions[2], &markers[index]);
+        if gold {
+            for (y, line) in borders[index].as_chunks::<1280>().0.iter().enumerate() {
+                let start = (650 + y) * pitch + 864 * 4;
+                surface[start..start + 1280].copy_from_slice(line);
+            }
+        } else {
+            paint(&mut surface, regions[2], &markers[index]);
+        }
         let start = Instant::now();
         let f = Frame::rgba(black_box(&surface), w, h, pitch).unwrap();
         let result = black_box(r.hud(f, &layout));
@@ -273,5 +334,5 @@ fn hud_replay(runs: usize) {
         assert_eq!(result.held.label, expected[index].as_ref());
     }
     times.sort_unstable();
-    println!("hud_replay rgba=1920x864 stride={pitch} icons=32 markers=2 frames={runs} unknown={} wrong=0 p50={}ns p99={}ns max={}ns",runs/3,times[runs/2],times[runs*99/100],times[runs-1]);
+    println!("hud_replay gold={gold} rgba=1920x864 stride={pitch} icons=32 markers=2 frames={runs} unknown={} wrong=0 p50={}ns p99={}ns max={}ns",runs/3,times[runs/2],times[runs*99/100],times[runs-1]);
 }

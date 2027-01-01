@@ -157,3 +157,93 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_validateWeapons(
     env.new_string(result.err().unwrap_or_default())
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
+
+// Every capture owns one HandlerThread. This avoids global native pointer handles
+// and confines template decoding, image access and disposal to that thread.
+use config_schema::weapon::{HudLayout, WeaponConfig};
+use jni::objects::JByteBuffer;
+use weapon_vision::{Label, Recognizer};
+thread_local! {
+    static HUD: std::cell::RefCell<Option<(Recognizer,HudLayout)>> = const {std::cell::RefCell::new(None)};
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_flowmap_app_Bridge_prepareHud(
+    mut env: JNIEnv,
+    _class: JClass,
+    json: JString,
+    package: JString,
+    root: JString,
+) -> jstring {
+    let result = (|| -> Result<(), String> {
+        let mut read = |v: &JString| {
+            env.get_string(v)
+                .map(String::from)
+                .map_err(|e| e.to_string())
+        };
+        let (json, pkg, root) = (read(&json)?, read(&package)?, read(&root)?);
+        let cfg = WeaponConfig::parse(&json, &pkg)?;
+        let layout = cfg.hud.ok_or("请先框选武器栏")?;
+        if layout.active_marker.is_none()
+            || cfg.vision.states.primary.is_empty()
+            || cfg.vision.states.secondary.is_empty()
+        {
+            return Err("请录入两种选中标记".into());
+        }
+        let bank = Recognizer::load(&json, &pkg, std::path::Path::new(&root))?;
+        HUD.with(|cell| cell.replace(Some((bank, layout))));
+        Ok(())
+    })();
+    env.new_string(result.err().unwrap_or_default())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_flowmap_app_Bridge_readHud(
+    env: JNIEnv,
+    _class: JClass,
+    buffer: JByteBuffer,
+    width: jint,
+    height: jint,
+    stride: jint,
+) -> jstring {
+    let result = HUD.with(|cell| {
+        let borrowed = cell.borrow();
+        let (bank, layout) = borrowed.as_ref()?;
+        let size = env.get_direct_buffer_capacity(&buffer).ok()?;
+        let ptr = env.get_direct_buffer_address(&buffer).ok()?;
+        if ptr.is_null() || size == 0 || size > isize::MAX as usize {
+            return None;
+        }
+        // SAFETY: Bridge receives a direct ByteBuffer.slice() from the owning
+        // thread. Image.use keeps the acquired image alive and read-only until
+        // this synchronous call returns. Only the checked capacity is borrowed;
+        // neither the buffer nor the Frame is retained by the recognizer.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, size) };
+        let frame =
+            weapon_vision::Frame::rgba(bytes, width as usize, height as usize, stride as usize)?;
+        let h = bank.hud(frame, layout);
+        let id = match h.held.label {
+            Some(Label::Weapon(id)) => id.as_str(),
+            _ => "",
+        };
+        let slot = match h.slot.label {
+            Some(Label::Primary) => 1,
+            Some(Label::Secondary) => 2,
+            _ => 0,
+        };
+        Some(
+            serde_json::json!({"id":id,"slot":slot,"score":h.held.score,
+            "marker":h.slot.score,"margin":h.held.score-h.held.runner_up})
+            .to_string(),
+        )
+    });
+    result
+        .and_then(|v| env.new_string(v).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_flowmap_app_Bridge_clearHud(_env: JNIEnv, _class: JClass) {
+    HUD.with(|cell| cell.replace(None));
+}

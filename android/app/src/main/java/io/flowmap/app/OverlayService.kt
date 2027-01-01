@@ -128,6 +128,7 @@ class OverlayService : Service() {
                 if (!visible) {
                     runCatching { showSession() }.onFailure { toast("悬浮窗初始化失败"); stopSelf(); return }
                 }
+                CaptureService.live?.foreground(pkg,store.slot(pkg),!paused && !typing && draft==null)
                 if (draft == null) {
                     val s = Channel.status
                     shown?.text=telemetry()
@@ -174,7 +175,7 @@ class OverlayService : Service() {
                     if(ball?.text?.toString()!=caption)ball?.text=caption
                 }
             } else {
-                if (visible) hide()
+                if (visible) { CaptureService.live?.end(); hide() }
                 if (SystemClock.elapsedRealtime() - lastChange > 60000) { stopSelf(); return }
             }
             handler.postDelayed(this, 300)
@@ -209,6 +210,7 @@ class OverlayService : Service() {
     }
     private fun channel() {
         remove(selector); selector=null
+        CaptureService.live?.foreground(pkg,store.slot(pkg),visible && !paused && !typing && draft==null)
         if (!visible || paused || typing || draft != null) { Channel.load(null); return }
         weaponConfig=store.weapons(pkg).takeIf { it.optBoolean("enabled") }
         val profile = store.read(pkg).put("width", dimensions.x).put("height", dimensions.y)
@@ -230,7 +232,7 @@ class OverlayService : Service() {
         remove(layer); layer = null
         remove(ball); ball = null
     }
-    override fun onDestroy() { handler.removeCallbacksAndMessages(null); hide(); super.onDestroy() }
+    override fun onDestroy() { CaptureService.live?.end(); handler.removeCallbacksAndMessages(null); hide(); super.onDestroy() }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         hide()
@@ -248,6 +250,10 @@ class OverlayService : Service() {
         val w=Channel.status?.optJSONObject("weapon")
         box.row(label("切换配置",16,ink,true),btn("关闭"){close()})
         fun choose(id:String){Channel.selectWeapon(id);close()}
+        CaptureService.live?.let { service->
+            box.item(label(service.info,13,muted))
+            box.row(btn("恢复自动",true){choose("@auto")},btn("结束采集"){close();service.end()})
+        }
         box.item(btn("恢复全局",w?.optString("id")==""){choose("")})
         for(gun in Weapons.list(config).filter{it.optBoolean("enabled")}){
             val id=gun.getString("id")

@@ -1,5 +1,6 @@
 package io.flowmap.app
 
+import android.content.Intent
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
@@ -45,6 +46,11 @@ class WeaponActivity : Activity() {
         setContentView(scroll)
         draw()
     }
+    @Deprecated("Activity results")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==44) {config=store.weapons(pkg,slot);dirty=false;draw()}
+    }
     override fun onSaveInstanceState(out: Bundle) {
         out.putString("data",config.toString())
         out.putString("edit",edit?.toString())
@@ -85,7 +91,7 @@ class WeaponActivity : Activity() {
         body.row(btn("返回"){onBackPressed()},btn(if(dirty)"保存更改" else "保存并返回",true){save(true)})
         card().apply {
             item(Switch(this@WeaponActivity).apply {
-                text="启用手动切枪"; textSize=17f; setTextColor(ink)
+                text="启用枪械灵敏度"; textSize=17f; setTextColor(ink)
                 isChecked=config.optBoolean("enabled")
                 setOnCheckedChangeListener { _,checked-> config.put("enabled",checked); dirty=true; draw() }
             })
@@ -105,6 +111,15 @@ class WeaponActivity : Activity() {
                 item(label("当前布局缺少鼠标视角，请在键位编辑器添加。",13,Color.rgb(160,76,18)))
             if(actions.none { it.optJSONArray("recoil")?.length()?.let { n-> n>0 }==true })
                 item(label("尚未设置开火序列，压枪系数暂不产生效果。",13,muted))
+        }
+        if(pkg!=packageName) card().apply {
+            item(label("自动识别",18,ink,true))
+            item(label("先保存当前配置，再用游戏截图框选武器栏、录入模板。每次启动由系统询问屏幕共享权限。",13,muted))
+            item(btn("保存并校准武器栏",true){
+                save(false)
+                if(!dirty && store.slot(pkg)==slot) startActivityForResult(Intent(this@WeaponActivity,HudActivity::class.java)
+                    .putExtra("target",pkg),44)
+            })
         }
         body.item(label("枪械    ${rows.count{it.optBoolean("enabled")}} / ${rows.size} 已启用",17,ink,true),16)
         rows.forEach { w ->

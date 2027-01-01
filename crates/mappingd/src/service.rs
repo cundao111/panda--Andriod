@@ -135,7 +135,11 @@ fn session(
         let mut shutdown = false;
         let mut error = String::new();
         match req.cmd {
-            Command::Ping { select, session } => {
+            Command::Ping {
+                select,
+                session,
+                observation,
+            } => {
                 if let Some(id) = select {
                     if layout_seq != session
                         || !engine
@@ -143,6 +147,12 @@ fn session(
                             .is_some_and(|e| e.select_weapon(&id, clock()))
                     {
                         error = "当前会话无法切换枪械".into()
+                    }
+                } else if let Some(o) = observation {
+                    if layout_seq == session && o.id.len() <= 48 {
+                        if let Some(e) = engine.as_mut() {
+                            e.observe_weapon(o.revision, &o.id, o.age_ms, clock());
+                        }
                     }
                 }
             }
@@ -192,7 +202,9 @@ fn session(
                 }
             }
         }
+        let vision = engine.as_mut().and_then(|e| e.vision_state(clock()));
         let reply = serde_json::json!({
+            "vision":vision.map(|(auto,revision,wait)|serde_json::json!({"auto":auto,"revision":revision,"wait":wait})),
             "session":layout_seq,"weapon_issue":weapon_issue,
             "weapon":engine.as_ref().and_then(Engine::manual_status).map(|(id,name,ads)|serde_json::json!({"id":id,"name":name,"ads":ads})),
             "pointer":engine.as_ref().and_then(Engine::pointer),

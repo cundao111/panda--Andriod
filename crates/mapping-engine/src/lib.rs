@@ -250,6 +250,18 @@ impl Engine {
     pub fn manual_status(&self) -> Option<(&str, &str, bool)> {
         self.manual.as_deref().map(Manual::status)
     }
+    pub fn vision_state(&mut self, now: u64) -> Option<(bool, u64, u64)> {
+        let m = self.manual.as_mut()?;
+        m.expire(now);
+        Some(m.vision_state(now))
+    }
+    pub fn observe_weapon(&mut self, revision: u64, id: &str, age_ms: u64, now: u64) -> bool {
+        self.enabled
+            && self
+                .manual
+                .as_mut()
+                .is_some_and(|m| m.observe(revision, id, age_ms, now))
+    }
     pub fn select_weapon(&mut self, id: &str, now: u64) -> bool {
         self.enabled && self.manual.as_mut().is_some_and(|m| m.select(id, now))
     }

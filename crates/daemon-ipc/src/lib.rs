@@ -17,6 +17,8 @@ pub enum Command {
         select: Option<String>,
         #[serde(default)]
         session: u64,
+        #[serde(default)]
+        observation: Option<Observation>,
     },
     Load {
         profile: Profile,
@@ -27,6 +29,13 @@ pub enum Command {
     },
     Pause,
     Shutdown,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    pub revision: u64,
+    pub id: String,
+    pub age_ms: u64,
 }
 /// Keep partial headers and bodies between poll cycles. A delayed control
 /// message must never hold up evdev events, release deadlines or recentering.
@@ -167,7 +176,7 @@ mod weapon_tests {
         sender.write_all(&bytes[10..]).unwrap();
         write(&mut sender, br#"{"v":1,"seq":2,"op":"ping"}"#).unwrap();
         let first = reader.receive(&mut socket).unwrap().unwrap();
-        assert!(matches!(first.cmd,Command::Ping{select:Some(id),session:7} if id=="m416"));
+        assert!(matches!(first.cmd,Command::Ping{select:Some(id),session:7,..} if id=="m416"));
         assert_eq!(reader.receive(&mut socket).unwrap().unwrap().seq, 2);
         assert!(reader.receive(&mut socket).unwrap().is_none());
     }
@@ -178,7 +187,7 @@ mod weapon_tests {
             let msg = serde_json::json!({"v":1,"seq":5,"op":"ping","select":id,"session":3});
             write(&mut buf, msg.to_string().as_bytes()).unwrap();
             let req = read(&mut buf.as_slice()).unwrap();
-            assert!(matches!(req.cmd,Command::Ping{select:Some(s),session:3} if s==id));
+            assert!(matches!(req.cmd,Command::Ping{select:Some(s),session:3,..} if s==id));
         }
     }
 }

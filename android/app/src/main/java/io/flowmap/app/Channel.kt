@@ -56,6 +56,15 @@ object Channel {
             }
         }
     }
+    fun observe(owner:CaptureService,session:Long,rev:Long,id:String,at:Long) {
+        val target=proposed ?: return
+        executor.execute {
+            val age=android.os.SystemClock.elapsedRealtime()-at
+            if (owner.allowed() && target===proposed && sent==target && age in 0L..450L &&
+                status?.optLong("session")==session && status?.optJSONObject("vision")?.optLong("revision")==rev)
+                sync(session=session,observation=JSONObject().put("revision",rev).put("id",id).put("age_ms",age))
+        }
+    }
     fun stop() {
         proposed = null
         executor.execute { sync(true) }
@@ -72,7 +81,7 @@ object Channel {
             throw error
         }
     }
-    private fun sync(stop: Boolean = false,select:String?=null,session:Long=0L) {
+    private fun sync(stop: Boolean = false,select:String?=null,session:Long=0L,observation:JSONObject?=null) {
         try {
             val client = socket ?: connect().also { socket = it }
             val requested = proposed
@@ -88,6 +97,7 @@ object Channel {
                 requested.weapons?.let { request.put("weapons", it) }
             }
             if (op == "ping" && select!=null) request.put("select",select).put("session",session)
+            if(op=="ping" && observation!=null) request.put("observation",observation).put("session",session)
             val bytes = request.toString().toByteArray()
             val frame = java.nio.ByteBuffer.allocate(4+bytes.size).putInt(bytes.size).put(bytes).array()
             client.outputStream.write(frame)
@@ -111,6 +121,8 @@ object Channel {
             }
             if(response.optBoolean("active"))lastActive=response
             status = response
+            if(requested===proposed && requested?.weapons!=null)
+                CaptureService.live?.status(requested.weapons,response)
             if (stop) close()
         } catch (_: Exception) {
             if (sent != null) issue = "守护端已断开，请重新检查激活和输入权限"

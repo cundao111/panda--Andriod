@@ -25,3 +25,4 @@ config-schema.workspace = true
 touch-injector.workspace = true
 input-capture.workspace = true
 weapon-runtime.workspace = true
+weapon-vision.workspace = true

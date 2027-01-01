@@ -1,0 +1,12 @@
+[package]
+name = "weapon-vision"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+config-schema.workspace = true
+png = "0.18"
+triple_buffer = "8"
+
+[dev-dependencies]
+serde_json.workspace = true

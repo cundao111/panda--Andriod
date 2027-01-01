@@ -206,3 +206,64 @@ pub fn measure() {
     println!("reader (host, wall time) samples={} publications={writes} p50={}ns p99={}ns p999={}ns max={}ns",
         samples.len(),samples[100000],samples[198000],samples[199800],samples[199999]);
 }
+
+impl Flood {
+    /// Saturate one real CPU worker with ROI matching and publish only confirmed
+    /// results to the very same controller used by Engine::with_weapons.
+    pub fn vision(mut c: Controller) -> Self {
+        use weapon_vision::{Frame, Label, Recognizer, WeaponRecognizer, HEIGHT, WIDTH};
+        let clock = Arc::new(AtomicU64::new(0));
+        let time = clock.clone();
+        let gate = Arc::new(Barrier::new(2));
+        let ready = gate.clone();
+        let mut recognizer = Recognizer::new(Default::default()).unwrap();
+        let mut samples = Vec::new();
+        for (id, left) in [("a", 12), ("b", 72)] {
+            let mut icon = [18u8; WIDTH * HEIGHT];
+            for y in 7..41 {
+                icon[y * WIDTH + left..y * WIDTH + left + 33].fill(230);
+            }
+            let frame = Frame::gray(&icon, WIDTH, HEIGHT, WIDTH).unwrap();
+            for _ in 0..16 {
+                recognizer.add(Label::Weapon(id.into()), frame).unwrap()
+            }
+            samples.push(icon);
+        }
+        samples.push([19; WIDTH * HEIGHT]);
+        let handle = thread::spawn(move || {
+            let mut count = 0;
+            let mut accepted = 0;
+            ready.wait();
+            loop {
+                let before = time.load(Ordering::Acquire);
+                if before == u64::MAX {
+                    break;
+                }
+                let ticket = c.begin(before).unwrap();
+                let index = count % 3;
+                let result = recognizer
+                    .recognize(Frame::gray(&samples[index], WIDTH, HEIGHT, WIDTH).unwrap());
+                let obs = match result.label {
+                    Some(Label::Weapon(id)) => {
+                        assert_eq!(id, ["a", "b"][index]);
+                        Observation::Weapon(id, Aim::Hip)
+                    }
+                    None if index == 2 => Observation::Unknown,
+                    _ => panic!("wrong icon on the background thread"),
+                };
+                let after = time.load(Ordering::Acquire);
+                if after == u64::MAX {
+                    break;
+                }
+                if c.complete(ticket, obs, after) {
+                    accepted += 1;
+                }
+                count += 1;
+            }
+            println!("vision worker completed={count} published={accepted}");
+            (c, accepted)
+        });
+        gate.wait();
+        Self { clock, handle }
+    }
+}

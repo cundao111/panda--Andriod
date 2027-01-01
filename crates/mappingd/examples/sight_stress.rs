@@ -113,7 +113,9 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     let mut keys = vec![sight, binding(12, Action::ExitVehicle)];
     let click = match case {
         "control" | "switch" => None,
-        "repeat" | "mixed" | "flood" | "keytap" => Some(Action::Repeat { ms: 1, interval: 1 }),
+        "repeat" | "mixed" | "flood" | "keytap" | "vision" => {
+            Some(Action::Repeat { ms: 1, interval: 1 })
+        }
         "exit" | "keyexit" => Some(Action::Macro {
             repeat: true,
             steps: vec![
@@ -150,7 +152,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         tuning: Default::default(),
         bindings: keys,
     };
-    let (mut e, mut writer) = if matches!(case, "switch" | "mixed" | "flood") {
+    let (mut e, mut writer) = if matches!(case, "switch" | "mixed" | "flood" | "vision") {
         let (e, w) = Engine::with_weapons(profile, weapons::CONFIG).unwrap();
         (e, Some(w))
     } else {
@@ -161,7 +163,23 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         e.enable_manual(weapons::CONFIG, 0).unwrap()
     }
     let mut trace = weapons::Trace::default();
-    let flood = (case == "flood").then(|| weapons::Flood::start(writer.take().unwrap()));
+    let flood = match case {
+        "flood" => Some(weapons::Flood::start(writer.take().unwrap())),
+        "vision" => {
+            let mut w = writer.take().unwrap();
+            // A millisecond of virtual replay can take less than one real microsecond.
+            // Avoid expiring an in-flight result due solely to accelerated time.
+            w.reload(
+                &weapons::CONFIG.replace(r#""result_ttl_ms":100"#, r#""result_ttl_ms":60000"#),
+                0,
+            )
+            .unwrap();
+            Some(weapons::Flood::vision(w))
+        }
+        _ => None,
+    };
+    let timed = matches!(case, "repeat" | "vision");
+    let mut latency = [0u64; 2001];
     let mut d = Dispatcher::default();
     let mut p = Probe::default();
     let mut decoder = Decoder::default();
@@ -207,6 +225,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         let (dx, dy) = ((3. * x).round() as i32, (3. * y).round() as i32);
         let previous = p.position;
         let lifts = p.lifts;
+        let start = timed.then(std::time::Instant::now);
         for (ty, code, value) in [(2, 0, dx), (2, 1, dy), (0, 0, 0)] {
             decoder.feed(ty, code, value, (0, 0), |input| {
                 d.dispatch(&mut p, |out| {
@@ -215,6 +234,9 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
             })
         }
         d.dispatch(&mut p, |out| e.tick(now, out));
+        if let Some(start) = start {
+            latency[(start.elapsed().as_nanos() / 50).min(2000) as usize] += 1;
+        }
         assert!(
             e.locked() && !d.failed() && p.live[0].is_some() && p.edge == 0,
             "case={case} report={j}"
@@ -250,7 +272,25 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         assert_eq!(p.taps, (ms - 100) / 2)
     }
     if let Some(f) = flood {
-        println!("concurrent publications={}", f.finish());
+        let publications = f.finish();
+        println!("concurrent publications={publications}");
+        if case == "vision" && ms >= 180000 {
+            assert!(publications >= 3, "insufficient concurrent worker coverage")
+        }
+    }
+    if timed {
+        let mut n = 0;
+        for (i, b) in latency.iter().enumerate() {
+            n += b;
+            if n * 100 >= ms * 99 {
+                println!(
+                    "input case={case} radius={radius} p99_bucket_ns={} over_100us={}",
+                    i * 50,
+                    latency[2000]
+                );
+                break;
+            }
+        }
     }
     if shortcuts || writer.is_some() {
         println!(
@@ -286,6 +326,7 @@ fn main() {
             );
         }
         run("flood", ms, r);
+        run("vision", ms, r);
     }
     weapons::measure();
 }

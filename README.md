@@ -4,6 +4,42 @@
 
 **状态**　0.4.0-beta2 开发版。已接入手动选择和独立灵敏度，尚无自动识别或屏幕采集。上一稳定版为 0.3.1。安装后请关闭旧守护端并重新激活。
 
+## 第三阶段 · 离线 HUD 识别
+
+`crates/weapon-vision` 目前在 Rust 中独立运行，提供借用 ROI、双槽 HUD 判定、后台任务及 PNG 回放。Android App 仍为手动版，屏幕采集与实机自动切换留到后续阶段。识别库没有进入守护端的正式依赖，只有压力测试示例使用它。
+
+### 在电脑上复测
+
+以下命令用 Rust stable 生成一套原创几何样本，演示识别和测试统计。demo 目录必须尚不存在，避免覆盖数据。所有图片在本机生成，不需要游戏安装文件或外部网络服务。
+
+```sh
+cargo test --locked --workspace
+cargo run --locked --release -p weapon-vision --example vision_bench -- --demo target/vision-demo
+cd target/vision-demo
+cargo run --locked --release -p weapon-vision --example recognize -- icon config.json . held_0.png
+cargo run --locked --release -p weapon-vision --example recognize -- hud config.json . hud_0.png hud_1.png hud_2.png
+cargo run --locked --release -p weapon-vision --example recognize -- eval config.json . cases.json
+cd ../..
+cargo run --locked --release -p weapon-vision --example vision_bench -- 25000
+cargo run --locked --release -p mappingd --example sight_stress -- 10000000
+```
+
+若使用自定义 CARGO_TARGET_DIR，请先确保 demo 的父目录存在或指定全新绝对路径。vision_bench 测试标准形状、缩放、噪声、遮挡、低对比度、逐类移除模板和另一组亚像素边缘。相似度是图形分数，不能解释为实际命中概率。数据均为合成样本。
+
+### 用自己的截图校准
+
+1. 以 [枪械参数示例](examples/weapons/profiles.json) 为起点，在本地单独建目录保存配置、模板和留出的测试图片。不要把个人截图加入仓库。模板建议使用亮色轮廓、暗背景、无损 PNG，尽量排除弹药数字、选中底色、装饰边框、准星和弹窗。同一 HUD 的模板和待测区域应有相同留白及方向。每把枪先取 3–5 张不同画质或 HUD 大小的清晰图。参考尺寸 128×48，程序会等比缩放补边，允许标准化后上下左右 2 像素残差。透明像素按黑底合成。
+2. 在每个启用枪械的 templates 列表填写相对路径，例如 `["m416/day.png","m416/low.png"]`。文件名可用英文字母、数字、下划线和连字符。每类至多 16 张，全部类别合计不超过 256 张。单模板不超过 1,048,576 像素，整图不超过 16,777,216 像素。所有已声明文件必须可读且有效，热加载失败时继续保留旧库。未配置模板的枪械不会参与识别。
+3. icon 模式只接受已知为当前选中栏的裁剪图。整图用 hud 模式，在配置中添加 hud 对象，坐标基于转正、去除黑边后的内容，左上为原点，x、y、width、height 均为百分比小数。primary 和 secondary 分别框住两个图标。active_marker 必须同时体现两种选中状态，可取两个高亮条共同覆盖的窄区域。分别采集两种状态填入 vision.states.primary 与 secondary。缺任一状态、分差不足、标记被挡时返回未知。只有选中槽的图标参与判定。可选 ads_marker 对应 hip 和 ads 两类标记。empty 和 throwable 是在选中图标区匹配的额外类别。若游戏在空手时仍保留相同的高亮和图标，现有区域无法区分，请先重新校准并验证。
+4. 默认最低分 0.84，最低分差 0.055。亮度分位数定位轮廓，用位图比较前景与边缘，并检查双方在一像素容差外的缺失部分。同一类别只保留最高分。近似平局、低对比度、轮廓异常均不选枪。黑底白图之外的调色、复杂背景或 HUD 重排需另行测试。更换参数后使用不同于模板的实测图片复验。
+5. eval 模式的 cases.json 为数组，例如 `[{"file":"tests/a.png","expected":"m416","hud":true},{"file":"tests/b.png","expected":null}]`。file 相对测试清单所在目录。hud 缺省为裁剪图，expected 为配置中的枪械 id，null 表示不应套用枪械参数。程序分别输出正确、选错、已知却拒绝、安全拒绝和误启用数量。任何选错或误启用会返回非零退出码。样本至少覆盖两个槽位、相近图标、开关镜、空手、投掷物和界面遮挡。
+
+### 并发边界
+
+采集或控制线程可用 Worker::submit 提交不可变图像，Worker::poll 只返回当前代的最新结果。更换模板、停止和释放线程都在控制侧完成。保留有界三缓冲，空闲时休眠。实时匹配不读文件，不分配全屏灰度缓存。PNG 解码用于批量加载和离线工具，不应逐帧调用。输入线程不持有图像，也不等识别结果。
+
+压力回放的 vision 组使用持续满载的独立识别线程，每轮比对 32 张模板，交替投递两种形状与无效图。结果经 Controller 的票据校验和三缓冲进入真实倍率路径。主线程同时模拟 1000 Hz 画圈与连点。对照组 repeat 不启用识别。两组都使用相同的时钟采样位置，从解码开始到分发和 tick 结束，以 50 ns 区间统计主机耗时。加速虚拟时间下特意放宽模拟结果有效期，超时回退另外用确定性测试覆盖。本测试不包含 Android 截屏、JNI 调用、设备注入或游戏帧延迟。
+
 ## 手动枪械配置
 
 1. 在首页选择游戏的「枪械」，或进入「测试布局 → 枪械与灵敏度」。配置随游戏与布局分别保存，复制布局会复制这套参数。枪械参数暂不包含在原布局的分享和云端备份中。
@@ -36,7 +72,7 @@ cargo test --locked --workspace
 cargo run --locked --release -p mappingd --example sight_stress -- 1000000
 ```
 
-两种半径分别运行原有四组和新增五组。switch 为切枪画圈，mixed 在相同轨迹上叠加连点，flood 由另一线程不断发布参数。keytap 和 keyexit 走实际快捷键与浮球选择接口，分别叠加普通连点与下车宏。除 flood 外，四组切换脚本均逐条核对独立计算的目标坐标和应当发生的回中次数。切换周期最短 20 ms，压力用过渡时间缩短至 4 或 8 ms，包含开镜、过期、旧票据、坏配置、热加载及回退。另有满槽测试使用默认过渡时间。并发组检查坐标增量范围、触点和生命周期，发布次数及回中次数随线程调度变化。最后的 reader 统计仅覆盖主机读取倍率快照与插值的耗时，包含计时开销。虚拟 1 ms 输入回放无法验证 Android 实机帧率、发热、系统注入及游戏响应。
+两种半径分别运行十组，其中 vision 为第三阶段的并发识别测试。switch 为切枪画圈，mixed 在相同轨迹上叠加连点，flood 由另一线程不断发布参数。keytap 和 keyexit 走实际快捷键与浮球选择接口，分别叠加普通连点与下车宏。除 flood 外，四组切换脚本均逐条核对独立计算的目标坐标和应当发生的回中次数。切换周期最短 20 ms，压力用过渡时间缩短至 4 或 8 ms，包含开镜、过期、旧票据、坏配置、热加载及回退。另有满槽测试使用默认过渡时间。并发组检查坐标增量范围、触点和生命周期，发布次数及回中次数随线程调度变化。最后的 reader 统计仅覆盖主机读取倍率快照与插值的耗时，包含计时开销。虚拟 1 ms 输入回放无法验证 Android 实机帧率、发热、系统注入及游戏响应。
 
 ## 0.3.1 视角连续性修复
 

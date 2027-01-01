@@ -122,7 +122,60 @@ pub struct WeaponConfig {
     pub initial: Option<String>,
     pub hud: Option<HudLayout>,
     #[serde(default)]
+    pub vision: Vision,
+    #[serde(default)]
     pub debug: DebugOptions,
+}
+
+/// Explicit visual evidence for slot, aim and non-weapon states.
+/// Paths are relative to a private template directory, never part of the layout.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StateTemplates {
+    pub primary: Vec<String>,
+    pub secondary: Vec<String>,
+    pub hip: Vec<String>,
+    pub ads: Vec<String>,
+    pub empty: Vec<String>,
+    pub throwable: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Vision {
+    pub min_score: f32,
+    pub min_margin: f32,
+    pub states: StateTemplates,
+}
+impl Default for Vision {
+    fn default() -> Self {
+        Self {
+            min_score: 0.84,
+            min_margin: 0.055,
+            states: StateTemplates::default(),
+        }
+    }
+}
+impl Vision {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(0.6..=1.).contains(&self.min_score) || !(0.01..=0.5).contains(&self.min_margin) {
+            return Err("图标匹配分数或候选分差无效".into());
+        }
+        let s = &self.states;
+        for paths in [
+            &s.primary,
+            &s.secondary,
+            &s.hip,
+            &s.ads,
+            &s.empty,
+            &s.throwable,
+        ] {
+            if paths.len() > 16 || paths.iter().any(|p| !valid_template(p)) {
+                return Err("状态图标模板数量或路径无效".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn valid_template(path: &str) -> bool {
@@ -146,6 +199,7 @@ impl WeaponConfig {
         if cfg.version != 1 || !super::valid_package(package) || cfg.package != package {
             return Err("枪械配置版本或应用包名不匹配".into());
         }
+        cfg.vision.validate()?;
         let r = cfg.recognition;
         if !(1..=2000).contains(&r.trigger_delay_ms)
             || !(100..=30000).contains(&r.poll_interval_ms)

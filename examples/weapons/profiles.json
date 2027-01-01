@@ -75,5 +75,17 @@
     "enabled": false,
     "save_roi": false,
     "max_saved_images": 20
+  },
+  "vision": {
+    "min_score": 0.84,
+    "min_margin": 0.055,
+    "states": {
+      "primary": [],
+      "secondary": [],
+      "ads": [],
+      "hip": [],
+      "empty": [],
+      "throwable": []
+    }
   }
 }

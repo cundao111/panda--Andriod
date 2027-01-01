@@ -15,6 +15,7 @@ input-capture = { path = "crates/input-capture" }
 config-schema = { path = "crates/config-schema" }
 macro-runtime = { path = "crates/macro-runtime" }
 mapping-engine = { path = "crates/mapping-engine" }
+weapon-runtime = { path = "crates/weapon-runtime" }
 touch-injector = { path = "crates/touch-injector" }
 daemon-ipc = { path = "crates/daemon-ipc" }
 

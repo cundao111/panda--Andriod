@@ -5,7 +5,6 @@ import android.net.LocalSocketAddress
 import android.os.Process
 import org.json.JSONObject
 import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -14,7 +13,7 @@ object Channel {
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private var socket: LocalSocket? = null
     private var sequence = 0L
-    private data class Session(val profile:String,val fps:Boolean)
+    private data class Session(val profile:String,val fps:Boolean,val weapons:String?)
     @Volatile private var proposed: Session? = null
     @Volatile private var watching = false
     private var sent: Session? = null
@@ -40,11 +39,22 @@ object Channel {
     }
 
     fun show() { watching = true; executor.execute { sync() } }
-    fun load(profile: String?, fps:Boolean=false) {
-        val session=profile?.let{Session(it,fps)}
+    fun load(profile: String?, fps:Boolean=false, weapons:String?=null) {
+        val session=profile?.let{Session(it,fps,weapons)}
         if (session == proposed) return
         proposed = session
         executor.execute { sync() }
+    }
+    // Selection travels on the next ping, never as a new layout request.
+    fun selectWeapon(id:String) {
+        val target = proposed ?: return
+        val session = status?.optLong("session") ?: return
+        if (session == 0L) return
+        executor.execute {
+            if (target === proposed && sent == target && status?.optLong("session")==session) {
+                sync(select=id,session=session)
+            }
+        }
     }
     fun stop() {
         proposed = null
@@ -62,7 +72,7 @@ object Channel {
             throw error
         }
     }
-    private fun sync(stop: Boolean = false) {
+    private fun sync(stop: Boolean = false,select:String?=null,session:Long=0L) {
         try {
             val client = socket ?: connect().also { socket = it }
             val requested = proposed
@@ -73,9 +83,14 @@ object Channel {
                 else -> "load"
             }
             val request = JSONObject().put("v", 1).put("seq", ++sequence).put("op", op)
-            if (op == "load") request.put("profile", JSONObject(requireNotNull(requested).profile)).put("fps",requested.fps)
+            if (op == "load" && requested != null) {
+                request.put("profile", JSONObject(requested.profile)).put("fps", requested.fps)
+                requested.weapons?.let { request.put("weapons", it) }
+            }
+            if (op == "ping" && select!=null) request.put("select",select).put("session",session)
             val bytes = request.toString().toByteArray()
-            DataOutputStream(client.outputStream).apply { writeInt(bytes.size); write(bytes); flush() }
+            val frame = java.nio.ByteBuffer.allocate(4+bytes.size).putInt(bytes.size).put(bytes).array()
+            client.outputStream.write(frame)
             val reader = DataInputStream(client.inputStream)
             val length = reader.readInt()
             check(length in 1..16384)
@@ -85,10 +100,13 @@ object Channel {
             check(response.getLong("seq") == sequence)
             if (response.optString("error").isNotEmpty()) {
                 issue = response.getString("error")
-                if(proposed==requested) proposed = null
+                if(op=="load" && proposed==requested) proposed = null
                 sent = requested
             } else {
-                if (op == "load") {issue = "";generation++}
+                if (op == "load") {
+                    issue = if(requested?.weapons!=null && !response.has("session")) "请关闭旧守护端并重新激活" else response.optString("weapon_issue")
+                    generation++
+                }
                 sent = requested
             }
             if(response.optBoolean("active"))lastActive=response

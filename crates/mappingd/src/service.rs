@@ -73,6 +73,8 @@ fn session(
     let mut last = 0;
     let mut last_scan = 0;
     let mut seq = 0;
+    let mut layout_seq = 0;
+    let mut weapon_issue = String::new();
     let mut devices = Devices::default();
     let mut count = 0u64;
     let mut resets = 0u64;
@@ -130,14 +132,30 @@ fn session(
         let mut shutdown = false;
         let mut error = String::new();
         match req.cmd {
-            Command::Ping => (),
+            Command::Ping { select, session } => {
+                if let Some(id) = select {
+                    if layout_seq != session
+                        || !engine
+                            .as_mut()
+                            .is_some_and(|e| e.select_weapon(&id, clock()))
+                    {
+                        error = "当前会话无法切换枪械".into()
+                    }
+                }
+            }
             Command::Pause | Command::Shutdown => {
                 monitor = None;
+                weapon_issue.clear();
+                layout_seq = 0;
                 shutdown = matches!(req.cmd, Command::Shutdown);
                 devices.detach();
                 out.stop(engine)
             }
-            Command::Load { profile, fps } => {
+            Command::Load {
+                profile,
+                fps,
+                weapons,
+            } => {
                 monitor = None;
                 let package = profile.package.clone();
                 let d = Display {
@@ -146,7 +164,15 @@ fn session(
                     rotation: profile.rotation,
                 };
                 match Engine::new(profile) {
-                    Ok(next) => {
+                    Ok(mut next) => {
+                        weapon_issue.clear();
+                        if let Some(json) = weapons {
+                            // A stale shortcut after a layout import must not disable the layout.
+                            if let Err(issue) = next.enable_manual(&json, clock()) {
+                                weapon_issue = issue;
+                            }
+                        }
+                        layout_seq = seq;
                         devices.detach();
                         out.stop(engine);
                         match out.setup(d) {
@@ -164,6 +190,8 @@ fn session(
             }
         }
         let reply = serde_json::json!({
+            "session":layout_seq,"weapon_issue":weapon_issue,
+            "weapon":engine.as_ref().and_then(Engine::manual_status).map(|(id,name,ads)|serde_json::json!({"id":id,"name":name,"ads":ads})),
             "pointer":engine.as_ref().and_then(Engine::pointer),
             "hide":engine.as_ref().map_or(0,|e|e.hide_presses),
             "cycle":engine.as_ref().map_or(0,|e|e.layout_presses),

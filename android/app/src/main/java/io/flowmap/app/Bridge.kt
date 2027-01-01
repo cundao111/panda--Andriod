@@ -13,6 +13,7 @@ import kotlin.system.exitProcess
 object Bridge {
     @JvmStatic external fun serve(uid: Int, nativeOutput: Int): Int
     @JvmStatic external fun validate(profile: String): String?
+    @JvmStatic external fun validateWeapons(layout:String, weapons:String):String?
     @JvmStatic external fun convertLegacy(raw:String,pkg:String,scan:Int,width:Int,height:Int):String?
 
     @JvmStatic fun main(args: Array<String>) {

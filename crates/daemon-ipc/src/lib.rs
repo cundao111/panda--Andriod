@@ -12,11 +12,18 @@ pub struct Request {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
-    Ping,
+    Ping {
+        #[serde(default)]
+        select: Option<String>,
+        #[serde(default)]
+        session: u64,
+    },
     Load {
         profile: Profile,
         #[serde(default)]
         fps: bool,
+        #[serde(default)]
+        weapons: Option<String>,
     },
     Pause,
     Shutdown,
@@ -25,7 +32,7 @@ pub fn read(input: &mut impl Read) -> io::Result<Request> {
     let mut len = [0; 4];
     input.read_exact(&mut len)?;
     let n = u32::from_be_bytes(len) as usize;
-    if n == 0 || n > MAX_BYTES + 1024 {
+    if n == 0 || n > MAX_BYTES * 2 + 1024 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut buf = vec![0; n];
@@ -37,7 +44,7 @@ pub fn read(input: &mut impl Read) -> io::Result<Request> {
     Ok(req)
 }
 pub fn write(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
-    if data.len() > MAX_BYTES + 1024 {
+    if data.len() > MAX_BYTES * 2 + 1024 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     out.write_all(&(data.len() as u32).to_be_bytes())?;

@@ -138,3 +138,22 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_convertLegacy(
     env.new_string(result.to_string())
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_io_flowmap_app_Bridge_validateWeapons(
+    mut env: JNIEnv,
+    _class: JClass,
+    layout: JString,
+    json: JString,
+) -> jstring {
+    let Ok(raw) = env.get_string(&layout).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(config) = env.get_string(&json).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let result = config_schema::Profile::parse(&raw)
+        .and_then(|profile| config_schema::weapon::WeaponConfig::for_layout(&config, &profile));
+    env.new_string(result.err().unwrap_or_default())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}

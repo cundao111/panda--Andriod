@@ -1,0 +1,157 @@
+//! Synthetic coefficients selected for exact binary fractions, not game settings.
+use input_types::Point;
+use std::{
+    hint::black_box,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Barrier,
+    },
+    thread,
+    time::Instant,
+};
+use weapon_runtime::{Aim, Controller, Observation};
+
+pub const CONFIG: &str = r#"{"version":1,"package":"stress.local","enabled":true,
+"recognition":{"transition_ms":8,"aim_transition_ms":4,"fallback_ms":8,
+"poll_interval_ms":100,"result_ttl_ms":100},
+"weapons":[
+{"id":"a","name":"A","enabled":true,"sensitivity":{"x":1.25,"y":0.75,"hip_multiplier":1,"ads_multiplier":0.5,"recoil_multiplier":1}},
+{"id":"b","name":"B","enabled":true,"sensitivity":{"x":0.75,"y":1.25,"hip_multiplier":1,"ads_multiplier":1,"recoil_multiplier":1}}
+]}"#;
+
+fn submit(c: &mut Controller, now: u64, result: Observation<'_>) {
+    let token = c.begin(now).unwrap();
+    assert!(c.complete(token, result, now));
+}
+#[derive(Default)]
+pub struct Trace {
+    x: f32,
+    y: f32,
+    pub lifts: u64,
+    pub selections: u64,
+}
+impl Trace {
+    // One cycle includes rapid changes, invalid edits, a stale result, an
+    // interrupted worker (no new result for 120ms) and an explicit override.
+    pub fn step(&mut self, c: &mut Controller, ms: u64, now: u64) {
+        use Observation::{Throwable, Unknown, Weapon};
+        let t = ms % 400;
+        if t % 20 != 0 {
+            return;
+        }
+        match t {
+            0..=180 => {
+                let id = if t % 40 == 0 { "a" } else { "b" };
+                submit(c, now, Weapon(id, Aim::Hip));
+                self.selections += 1;
+            }
+            200 => {
+                c.manual("a", Aim::Hip, now).unwrap();
+                self.selections += 1;
+            }
+            220 => c.manual("a", Aim::Ads, now).unwrap(),
+            240 => {
+                c.set_automatic(true, now);
+                submit(c, now, Throwable);
+            }
+            260 => {
+                let stale = c.begin(now).unwrap();
+                c.reload(CONFIG, now).unwrap();
+                submit(c, now, Weapon("b", Aim::Hip));
+                assert!(!c.complete(stale, Weapon("a", Aim::Hip), now));
+                self.selections += 1;
+            }
+            300 => assert!(c.reload("{}", now).is_err()),
+            380 => submit(c, now, Unknown),
+            _ => (),
+        }
+    }
+    // Independent piecewise reference trajectory. Never read engine gains or
+    // use the engine's recenter counter to decide if a lift was necessary.
+    pub fn expected(&mut self, j: u64, x: i32, y: i32, radius: f32) -> Point {
+        let t = j % 400;
+        let a = (1.25, 0.75);
+        let b = (0.75, 1.25);
+        let ads = (0.625, 0.375);
+        let base = (1., 1.);
+        let (from, to, dt, length) = match t {
+            0..=19 => (base, a, t, 8),
+            20..=219 if t % 40 < 20 => (b, a, t % 20, 8),
+            20..=219 => (a, b, t % 20, 8),
+            220..=239 => (a, ads, t - 220, 4),
+            240..=259 => (ads, base, t - 240, 8),
+            260..=359 => (base, b, t - 260, 8),
+            _ => (b, base, t - 360, 8),
+        };
+        let f = dt.min(length) as f32 / length as f32;
+        let vx = x as f32 * (from.0 + (to.0 - from.0) * f) * 0.001;
+        let vy = y as f32 * (from.1 + (to.1 - from.1) * f) * 0.001;
+        if (self.x + vx).abs() > radius || (self.y + vy).abs() > radius {
+            self.x = 0.;
+            self.y = 0.;
+            self.lifts += 1;
+        }
+        self.x += vx;
+        self.y += vy;
+        Point::new(0.7 + self.x, 0.5 + self.y)
+    }
+}
+
+// A real producer races the input consumer. No synchronization or waiting
+// inside the consumer's event processing, even if the producer stalls.
+pub struct Flood {
+    clock: Arc<AtomicU64>,
+    handle: thread::JoinHandle<(Controller, u64)>,
+}
+impl Flood {
+    pub fn start(mut c: Controller) -> Self {
+        let clock = Arc::new(AtomicU64::new(0));
+        let time = clock.clone();
+        let gate = Arc::new(Barrier::new(2));
+        let ready = gate.clone();
+        let handle = thread::spawn(move || {
+            let mut writes = 0u64;
+            ready.wait();
+            loop {
+                let now = time.load(Ordering::Acquire);
+                if now == u64::MAX {
+                    break;
+                }
+                c.manual(if writes % 2 == 0 { "a" } else { "b" }, Aim::Hip, now)
+                    .unwrap();
+                writes += 1;
+            }
+            (c, writes)
+        });
+        gate.wait();
+        Self { clock, handle }
+    }
+    pub fn step(&self, now: u64) {
+        self.clock.store(now, Ordering::Release)
+    }
+    pub fn finish(self) -> u64 {
+        self.step(u64::MAX);
+        self.handle.join().unwrap().1
+    }
+}
+pub fn measure() {
+    let (c, mut reader) = Controller::new("stress.local", CONFIG).unwrap();
+    let flood = Flood::start(c);
+    let mut samples = Vec::with_capacity(200000);
+    for j in 0..201000 {
+        let now = j * 1000;
+        flood.step(now);
+        let start = Instant::now();
+        let g = black_box(reader.sample(now));
+        let elapsed = start.elapsed().as_nanos();
+        // All complete snapshots and their interpolations satisfy this invariant.
+        assert!((g.x + g.y - 2.).abs() < 0.00001 && g.recoil == 1.);
+        if j >= 1000 {
+            samples.push(elapsed)
+        }
+    }
+    let writes = flood.finish();
+    samples.sort_unstable();
+    println!("reader (host, wall time) samples={} publications={writes} p50={}ns p99={}ns p999={}ns max={}ns",
+        samples.len(),samples[100000],samples[198000],samples[199800],samples[199999]);
+}

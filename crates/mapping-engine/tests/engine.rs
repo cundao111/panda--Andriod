@@ -715,3 +715,156 @@ fn unplug_cannot_retoggle_a_held_sight_key() {
     assert!(e.locked());
     check(&v);
 }
+
+const WEAPONS: &str = r#"{"package":"local.test","version":1,"enabled":true,"weapons":[
+    {"id":"a","name":"A","enabled":true,"sensitivity":{"x":2,"y":3,"hip_multiplier":1,"ads_multiplier":0.5,"recoil_multiplier":2}},
+    {"id":"b","name":"B","enabled":true,"sensitivity":{"x":0.5,"y":1,"hip_multiplier":1,"ads_multiplier":2,"recoil_multiplier":0.5}}
+]}"#;
+
+fn close_point(t: &Touch, x: f32, y: f32) {
+    assert_eq!(t.phase, Phase::Move);
+    assert!(
+        (t.at.x - x).abs() < 0.000001 && (t.at.y - y).abs() < 0.000001,
+        "{t:?} expected {x} {y}"
+    );
+}
+
+#[test]
+fn weapon_switch_keeps_filter_history_and_tracking() {
+    use weapon_runtime::Aim;
+    let mut action = sight();
+    if let Action::Sight { smooth, .. } = &mut action {
+        *smooth = 0.5
+    }
+    let (mut e, mut c) = Engine::with_weapons(profile(vec![(41, action)]), WEAPONS).unwrap();
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    send(&mut e, 1, Input::Move(8, 8), 1, &mut v);
+    close_point(&v[1], 0.504, 0.504);
+    c.manual("a", Aim::Hip, 1).unwrap();
+    e.tick(30001, &mut v);
+    assert_eq!(v.len(), 2);
+    send(&mut e, 1, Input::Move(8, 8), 60001, &mut v);
+    close_point(&v[2], 0.514, 0.518);
+    c.manual("a", Aim::Ads, 60001).unwrap();
+    send(&mut e, 1, Input::Move(8, 8), 100001, &mut v);
+    close_point(&v[3], 0.523, 0.531);
+    assert!(v.iter().all(|t| t.slot == 0 && t.tracking == v[0].tracking));
+    assert_eq!(e.recenters(), 0);
+    e.clear(&mut v);
+    check(&v);
+}
+#[test]
+fn changing_weapon_does_not_restart_fire_sequence_or_rescale_past_motion() {
+    use weapon_runtime::Aim;
+    let (mut e, mut c) = Engine::with_weapons(
+        profile(vec![
+            (41, sight()),
+            (
+                42,
+                Action::Fire {
+                    recoil: vec![10, 20, 30],
+                },
+            ),
+        ]),
+        WEAPONS,
+    )
+    .unwrap();
+    let mut v = vec![];
+    c.manual("a", Aim::Ads, 0).unwrap();
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    send(&mut e, 1, Input::Move(10, 10), 60000, &mut v);
+    close_point(&v[1], 0.51, 0.515);
+    send(&mut e, 0, Input::Key(42, true), 60000, &mut v);
+    e.tick(110000, &mut v);
+    close_point(&v[3], 0.5, 0.502);
+    c.manual("b", Aim::Hip, 110000).unwrap();
+    e.tick(160000, &mut v);
+    close_point(&v[4], 0.5, 0.5035);
+    send(&mut e, 1, Input::Move(10, 10), 170000, &mut v);
+    close_point(&v[5], 0.515, 0.525);
+    e.tick(210000, &mut v);
+    close_point(&v[6], 0.5, 0.505);
+    assert_eq!(v[1].tracking, v[5].tracking);
+    assert_eq!(v[2].tracking, v[6].tracking);
+    e.clear(&mut v);
+    assert_eq!(check(&v), 2);
+}
+#[test]
+fn switching_does_not_keep_an_idle_finger_alive_or_restore_before_f10() {
+    use weapon_runtime::{Aim, Observation};
+    let (mut e, mut c) = Engine::with_weapons(profile(vec![(41, sight())]), WEAPONS).unwrap();
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    send(&mut e, 1, Input::Move(10, 0), 1000, &mut v);
+    let ticket = c.begin(2000).unwrap();
+    assert!(c.complete(ticket, Observation::Weapon("a", Aim::Hip), 3000));
+    e.tick(151000, &mut v);
+    assert_eq!(check(&v), 1);
+    let late = c.begin(151000).unwrap();
+    for t in [152000, 153000] {
+        send(&mut e, 0, Input::Key(68, true), t, &mut v);
+    }
+    assert!(!c.complete(late, Observation::Weapon("a", Aim::Hip), 154000));
+    send(&mut e, 0, Input::Key(41, true), 155000, &mut v);
+    send(&mut e, 1, Input::Move(10, 10), 220000, &mut v);
+    close_point(v.last().unwrap(), 0.51, 0.51);
+    e.clear(&mut v);
+    check(&v);
+}
+
+#[test]
+fn every_report_switches_while_all_nine_other_slots_are_held() {
+    use weapon_runtime::Aim;
+    let mut bindings = vec![(41, sight())];
+    bindings.extend((10..19).map(|k| (k, Action::Hold)));
+    let (mut e, mut c) = Engine::with_weapons(profile(bindings), WEAPONS).unwrap();
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    for k in 10..19 {
+        send(&mut e, 0, Input::Key(k, true), 0, &mut v)
+    }
+    for i in 1..=20000 {
+        let now = i * 1000;
+        let from = v.len();
+        c.manual(if i % 2 == 0 { "a" } else { "b" }, Aim::Hip, now)
+            .unwrap();
+        send(&mut e, 1, Input::Move(2, 1), now, &mut v);
+        e.tick(now, &mut v);
+        let changes = &v[from..];
+        assert!(changes.iter().all(|t| t.slot == 0));
+        assert!(matches!(
+            changes,
+            [Touch {
+                phase: Phase::Move,
+                ..
+            }] | [
+                Touch {
+                    phase: Phase::Down,
+                    ..
+                },
+                Touch {
+                    phase: Phase::Move,
+                    ..
+                }
+            ] | [
+                Touch {
+                    phase: Phase::Up,
+                    ..
+                },
+                Touch {
+                    phase: Phase::Down,
+                    ..
+                },
+                Touch {
+                    phase: Phase::Move,
+                    ..
+                }
+            ]
+        ));
+    }
+    assert_eq!(e.rejected(), 0);
+    assert!(e.recenters() > 100);
+    e.clear(&mut v);
+    assert_eq!(check(&v), CONTACTS);
+}

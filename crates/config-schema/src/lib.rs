@@ -178,6 +178,14 @@ fn duration(n: u32) -> bool {
 fn radius(r: f32) -> bool {
     r > 0.0 && r <= 1.0
 }
+pub mod weapon;
+fn valid_package(package: &str) -> bool {
+    !package.is_empty()
+        && package.len() <= 255
+        && package.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
 fn key(k: u16) -> bool {
     k > 0 && (k as usize) < KEYS && k != 68
 }
@@ -252,14 +260,7 @@ impl Profile {
         Ok(p)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != 1
-            || self.package.is_empty()
-            || self.package.len() > 255
-            || !self
-                .package
-                .split('.')
-                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        {
+        if self.version != 1 || !valid_package(&self.package) {
             return Err("invalid version or package".into());
         }
         if !(2..=16384).contains(&self.width)

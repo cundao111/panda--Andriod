@@ -34,7 +34,7 @@ class Activation(private val activity: Activity) {
                 return
             }
             val args = Shizuku.UserServiceArgs(ComponentName(activity, MappingUserService::class.java))
-                .processNameSuffix("mapping").daemon(false).version(2)
+                .processNameSuffix("mapping").daemon(false).version(3)
             Shizuku.bindUserService(args, connection)
         }.onFailure { activity.toast("需要 Shizuku 13 或更高版本及授权") }
     }

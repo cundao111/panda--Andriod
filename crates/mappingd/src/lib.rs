@@ -6,3 +6,5 @@ pub use service::run_native;
 mod android;
 #[cfg(any(test, target_os = "android", target_os = "linux"))]
 mod fps;
+#[cfg(any(test, target_os = "android", target_os = "linux"))]
+mod output;

@@ -30,6 +30,8 @@ object Channel {
     }
     @Volatile var status: JSONObject? = null
         private set
+    @Volatile var lastActive: JSONObject? = null
+        private set
     @Volatile var issue = ""
         private set
 
@@ -89,6 +91,7 @@ object Channel {
                 if (op == "load") {issue = "";generation++}
                 sent = requested
             }
+            if(response.optBoolean("active"))lastActive=response
             status = response
             if (stop) close()
         } catch (_: Exception) {
@@ -100,6 +103,7 @@ object Channel {
         runCatching { socket?.close() }
         socket = null
         sent = null
+        lastActive = null
         status = null
     }
 }

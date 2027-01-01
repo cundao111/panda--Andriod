@@ -2,7 +2,10 @@ use config_schema::*;
 use input_types::*;
 use mapping_engine::*;
 fn make(actions: Vec<(u16, Action)>) -> Engine {
-    Engine::new(Profile {
+    Engine::new(profile(actions)).unwrap()
+}
+fn profile(actions: Vec<(u16, Action)>) -> Profile {
+    Profile {
         version: 1,
         package: "local.test".into(),
         width: 1000,
@@ -19,8 +22,7 @@ fn make(actions: Vec<(u16, Action)>) -> Engine {
                 params: Default::default(),
             })
             .collect(),
-    })
-    .unwrap()
+    }
 }
 fn send(e: &mut Engine, dev: u8, input: Input, now: u64, v: &mut Vec<Touch>) {
     e.event(Event { device: dev, input }, now, v)
@@ -519,4 +521,197 @@ fn precision_gain_clamp_then_idle_release() {
     assert_eq!(v[2].at.x, 0.6);
     drain(&mut e, &mut v);
     assert_eq!(check(&v), 1)
+}
+
+#[test]
+fn locked_vehicle_and_repeated_mode_do_not_lift_sight() {
+    for via_macro in [false, true] {
+        let steps = vec![
+            Step::Mode { locked: true },
+            Step::KeyDown { key: 12 },
+            Step::Wait { ms: 1 },
+            Step::KeyUp { key: 12 },
+            Step::Wait { ms: 1 },
+        ];
+        let mut e = make(vec![
+            (41, sight()),
+            (12, Action::ExitVehicle),
+            (
+                33,
+                Action::Macro {
+                    steps,
+                    repeat: true,
+                },
+            ),
+        ]);
+        let mut v = vec![];
+        send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+        send(&mut e, 0, Input::Key(41, false), 1, &mut v);
+        send(&mut e, 1, Input::Move(2, 1), 2, &mut v);
+        let first = v[0];
+        assert_eq!(first.slot, 0);
+        for j in 1..=200 {
+            let t = j * 1000;
+            if !via_macro || j == 1 || j == 200 {
+                send(
+                    &mut e,
+                    0,
+                    Input::Key(if via_macro { 33 } else { 12 }, j % 2 == 1),
+                    t,
+                    &mut v,
+                );
+            }
+            send(
+                &mut e,
+                1,
+                Input::Move(if j % 2 == 1 { 1 } else { -1 }, 0),
+                t,
+                &mut v,
+            );
+            e.tick(t, &mut v);
+        }
+        assert!(e.locked());
+        assert!(v.iter().any(|t| t.slot != 0));
+        assert!(v[1..]
+            .iter()
+            .filter(|t| t.slot == 0)
+            .all(|t| t.phase == Phase::Move && t.tracking == first.tracking));
+        e.clear(&mut v);
+        check(&v);
+    }
+}
+#[test]
+fn reset_and_unplug_have_different_lock_semantics() {
+    let mut e = make(vec![
+        (41, sight()),
+        (33, Action::Repeat { ms: 1, interval: 1 }),
+    ]);
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    send(&mut e, 0, Input::Key(41, false), 1, &mut v);
+    send(&mut e, 1, Input::Move(3, 2), 2, &mut v);
+    send(&mut e, 0, Input::Key(33, true), 3, &mut v);
+    send(&mut e, 1, Input::Reset, 4, &mut v);
+    assert!(e.locked());
+    assert_eq!(v.last().unwrap().phase, Phase::Up);
+    send(&mut e, 1, Input::Move(2, 0), 5, &mut v);
+    assert_eq!(v[4].phase, Phase::Down);
+    assert_eq!(v[4].slot, 0);
+    assert_ne!(v[4].tracking, v[0].tracking);
+    send(&mut e, 1, Input::Gone, 6, &mut v);
+    assert!(!e.locked());
+    send(&mut e, 0, Input::Key(33, false), 7, &mut v);
+    assert_eq!(check(&v), 2);
+}
+#[test]
+fn dedicated_slot_survives_idle_pressure_and_edge() {
+    let mut a = vec![(41, sight())];
+    a.extend((1..=10).map(|k| (k, Action::Hold)));
+    let mut e = make(a);
+    let mut v = vec![];
+    for k in 1..=10 {
+        send(&mut e, 0, Input::Key(k, true), 0, &mut v)
+    }
+    assert_eq!(v.len(), 9);
+    assert!(v.iter().all(|t| t.slot > 0));
+    assert_eq!(e.rejected(), 1);
+    send(&mut e, 0, Input::Key(41, true), 2, &mut v);
+    send(&mut e, 1, Input::Move(80, 0), 3, &mut v);
+    send(&mut e, 0, Input::Key(1, false), 4, &mut v);
+    let i = v.len();
+    send(&mut e, 1, Input::Move(80, 0), 5, &mut v);
+    assert_eq!(
+        v[i..].iter().map(|t| (t.slot, t.phase)).collect::<Vec<_>>(),
+        [(0, Phase::Up), (0, Phase::Down), (0, Phase::Move)]
+    );
+    assert_ne!(v[i].tracking, v[i + 1].tracking);
+    e.tick(150005, &mut v);
+    send(&mut e, 0, Input::Key(1, true), 150006, &mut v);
+    assert_ne!(v.last().unwrap().slot, 0);
+    send(&mut e, 1, Input::Move(1, 0), 150007, &mut v);
+    assert_eq!(v.last().unwrap().slot, 0);
+    e.clear(&mut v);
+    assert_eq!(check(&v), 10);
+}
+#[test]
+fn ten_finger_macro_cannot_reserve_sight() {
+    let mut steps = vec![];
+    for finger in 0..10 {
+        steps.push(Step::Down {
+            finger,
+            at: Point::new(0.1, 0.1),
+        })
+    }
+    steps.push(Step::Wait { ms: 100 });
+    for finger in 0..10 {
+        steps.push(Step::Up { finger })
+    }
+    let mut e = make(vec![
+        (41, sight()),
+        (
+            33,
+            Action::Macro {
+                steps,
+                repeat: false,
+            },
+        ),
+    ]);
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(33, true), 0, &mut v);
+    assert_eq!(e.rejected(), 1);
+    assert!(v.is_empty());
+    send(&mut e, 0, Input::Key(41, true), 1, &mut v);
+    send(&mut e, 1, Input::Move(1, 0), 2, &mut v);
+    assert_eq!(v[0].slot, 0);
+    e.clear(&mut v);
+    check(&v);
+}
+
+#[test]
+fn saturated_burst_never_starts_late_after_key_release() {
+    for during_gap in [false, true] {
+        let mut actions = vec![(41, sight()), (33, Action::Repeat { ms: 1, interval: 1 })];
+        actions.extend((1..=9).map(|i| (i, Action::Hold)));
+        let mut layout = profile(actions);
+        layout.bindings[1].params.burst = 3;
+        let mut e = Engine::new(layout).unwrap();
+        let mut v = vec![];
+        for k in 1..=8 {
+            send(&mut e, 0, Input::Key(k, true), 0, &mut v);
+        }
+        if !during_gap {
+            send(&mut e, 0, Input::Key(9, true), 0, &mut v);
+        }
+        for down in [true, false] {
+            send(&mut e, 0, Input::Key(33, down), 1, &mut v);
+        }
+        if during_gap {
+            e.tick(1001, &mut v);
+            send(&mut e, 0, Input::Key(9, true), 1002, &mut v);
+            e.tick(2001, &mut v);
+        }
+        assert_eq!(e.rejected(), 1);
+        assert_eq!(e.deadline(), None);
+        send(&mut e, 0, Input::Key(9, false), 3001, &mut v);
+        let n = v.len();
+        e.tick(100000, &mut v);
+        assert_eq!(v.len(), n);
+        e.clear(&mut v);
+        assert_eq!(check(&v), 9);
+    }
+}
+#[test]
+fn unplug_cannot_retoggle_a_held_sight_key() {
+    let mut e = make(vec![(41, sight())]);
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    send(&mut e, 1, Input::Move(1, 1), 1, &mut v);
+    send(&mut e, 1, Input::Reset, 2, &mut v);
+    assert!(e.locked());
+    send(&mut e, 1, Input::Gone, 3, &mut v);
+    assert!(!e.locked());
+    send(&mut e, 0, Input::Key(41, false), 4, &mut v);
+    send(&mut e, 0, Input::Key(41, true), 5, &mut v);
+    assert!(e.locked());
+    check(&v);
 }

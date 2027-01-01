@@ -15,7 +15,6 @@ pub struct Uinput {
     file: File,
     enc: Encoder,
     display: Display,
-    pub failed: bool,
 }
 impl Uinput {
     pub fn create(display: Display) -> io::Result<Self> {
@@ -55,24 +54,24 @@ impl Uinput {
             file,
             display,
             enc: Encoder::default(),
-            failed: false,
         })
     }
 }
-impl Sink for Uinput {
-    fn emit(&mut self, t: Touch) {
+impl FrameSink for Uinput {
+    fn submit(&mut self, frame: Frame<'_>) -> bool {
         const N: usize = std::mem::size_of::<libc::input_event>();
-        let mut bytes = [0u8; N * 6];
+        // At most ten sets of SLOT/X/Y, or one lifecycle event, followed by SYN.
+        let mut bytes = [0u8; N * (3 * CONTACTS + 1)];
         let mut n = 0;
-        self.enc.encode(t, self.display, |ty, k, v| {
+        let valid = self.enc.encode_frame(frame, self.display, |ty, k, v| {
             n += N;
             bytes[n - 8..n - 6].copy_from_slice(&ty.to_ne_bytes());
             bytes[n - 6..n - 4].copy_from_slice(&k.to_ne_bytes());
             bytes[n - 4..n].copy_from_slice(&v.to_ne_bytes());
         });
-        if self.file.write_all(&bytes[..n]).is_err() {
-            self.failed = true
-        }
+        // A partial write leaves the kernel state uncertain. Recreate the
+        // device instead of blindly resending a fragment or a second DOWN.
+        valid && matches!(self.file.write(&bytes[..n]), Ok(written) if written==n)
     }
 }
 impl Drop for Uinput {

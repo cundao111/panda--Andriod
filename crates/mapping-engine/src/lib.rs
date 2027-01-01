@@ -28,16 +28,23 @@ struct Slot {
 }
 #[derive(Default)]
 struct Slots {
+    // A layout with Sight dedicates slot zero even while idle or unlocked.
+    // This is an ownership rule, not a synthetic finger held against the screen.
+    sight: Option<Owner>,
     list: [Option<Slot>; CONTACTS],
     reserved: [Option<usize>; CONTACTS],
     seq: u16,
     rejected: u64,
+    recenters: u64,
 }
 impl Slots {
+    fn shared(&self) -> std::ops::Range<usize> {
+        usize::from(self.sight.is_some())..CONTACTS
+    }
     fn reserve(&mut self, binding: usize, need: usize) -> bool {
         let mut available = [0; CONTACTS];
         let mut found = 0;
-        for i in 0..CONTACTS {
+        for i in self.shared() {
             if self.list[i].is_none() && self.reserved[i].is_none() {
                 available[found] = i;
                 found += 1;
@@ -64,11 +71,16 @@ impl Slots {
             }
             (i, Phase::Move, old.id)
         } else {
-            let available = (0..CONTACTS)
-                .find(|&i| self.list[i].is_none() && self.reserved[i] == Some(o.binding))
-                .or_else(|| {
-                    (0..CONTACTS).find(|&i| self.list[i].is_none() && self.reserved[i].is_none())
-                });
+            let available = if self.sight == Some(o) {
+                self.list[0].is_none().then_some(0)
+            } else {
+                self.shared()
+                    .find(|&i| self.list[i].is_none() && self.reserved[i] == Some(o.binding))
+                    .or_else(|| {
+                        self.shared()
+                            .find(|&i| self.list[i].is_none() && self.reserved[i].is_none())
+                    })
+            };
             let Some(i) = available else {
                 self.rejected += 1;
                 return false;
@@ -89,6 +101,26 @@ impl Slots {
             at,
         });
         true
+    }
+    // Called under a single dispatch borrow. Keep lifecycle transitions distinct:
+    // ending the old stroke and starting a new tracking ID cannot share one SYN.
+    fn slide_sight(
+        &mut self,
+        o: Owner,
+        center: Point,
+        target: Point,
+        recenter: bool,
+        out: &mut impl Sink,
+    ) -> bool {
+        debug_assert!(self.sight == Some(o));
+        if recenter && self.find(o).is_some() {
+            self.up(o, out);
+            self.recenters += 1;
+        }
+        if self.find(o).is_none() && !self.put(o, center, out) {
+            return false;
+        }
+        self.put(o, target, out)
     }
     fn up(&mut self, o: Owner, out: &mut impl Sink) {
         if let Some(i) = self.find(o) {
@@ -132,6 +164,15 @@ struct State {
     fire_edge: Option<u64>,
     recoil_due: Option<u64>,
 }
+impl State {
+    fn reset_motion(&mut self) {
+        self.dx = 0.;
+        self.dy = 0.;
+        self.fx = 0.;
+        self.fy = 0.;
+        self.next = None;
+    }
+}
 pub struct Engine {
     profile: Profile,
     states: Vec<State>,
@@ -159,12 +200,20 @@ fn offset(at: Point, x: f32, y: f32, a: f32) -> Point {
 impl Engine {
     pub fn new(profile: Profile) -> Result<Self, String> {
         profile.validate()?;
+        let sight = profile
+            .bindings
+            .iter()
+            .position(|b| matches!(b.action, Action::Sight { .. }))
+            .map(owner);
         Ok(Self {
             states: vec![State::default(); profile.bindings.len()],
             profile,
             keys: [[false; KEYS]; DEVICES],
             counts: [0; KEYS],
-            slots: Slots::default(),
+            slots: Slots {
+                sight,
+                ..Default::default()
+            },
             locked: false,
             enabled: true,
             virtual_keys: [0; KEYS],
@@ -225,6 +274,9 @@ impl Engine {
     pub fn enabled(&self) -> bool {
         self.enabled
     }
+    pub fn recenters(&self) -> u64 {
+        self.slots.recenters
+    }
     pub fn rejected(&self) -> u64 {
         self.slots.rejected
     }
@@ -252,6 +304,17 @@ impl Engine {
         self.keys.fill([false; KEYS]);
         self.counts.fill(0);
         self.locked = false;
+    }
+    /// After backend cancellation, never replay pending key presses or macros.
+    /// Re-arm only the mode; the first fresh physical delta starts a new stroke.
+    pub fn output_reset(&mut self) {
+        struct Discard;
+        impl Sink for Discard {
+            fn emit(&mut self, _: Touch) {}
+        }
+        let armed = self.enabled && self.locked;
+        self.clear(&mut Discard);
+        self.locked = armed;
     }
     pub fn device_event(&mut self, mut e: Event, id: (u16, u16), now: u64, out: &mut impl Sink) {
         let calibration = self.calibration(id.0, id.1);
@@ -324,7 +387,17 @@ impl Engine {
                         self.slots.free(i, out);
                         *s = State::default();
                         if matches!(self.profile.bindings[i].action, Action::Sight { .. }) {
-                            self.locked = false
+                            // SYN_DROPPED invalidates the contact, not the requested mode.
+                            if e.input == Input::Gone {
+                                self.locked = false;
+                            } else {
+                                s.source = Some(e.device);
+                            }
+                            // A held toggle on another device is not a fresh press.
+                            let held = |k: u16| {
+                                self.counts[k as usize] > 0 || self.virtual_keys[k as usize] != 0
+                            };
+                            s.pressed = held(b.key) && b.modifiers.iter().all(|k| held(*k));
                         }
                     }
                 }
@@ -546,20 +619,24 @@ impl Engine {
                             let right = ((r - b.at.x) / aspect).min(radius);
                             let top = (t - b.at.y).max(-radius);
                             let bottom = (bt - b.at.y).min(radius);
-                            if !self.profile.tuning.stop_at_edge
+                            let recenter = !self.profile.tuning.stop_at_edge
                                 && (!(left..=right).contains(&(s.dx + s.fx))
-                                    || !(top..=bottom).contains(&(s.dy + s.fy)))
-                            {
-                                self.slots.up(o, out);
-                                s.dx = 0.;
-                                s.dy = 0.;
+                                    || !(top..=bottom).contains(&(s.dy + s.fy)));
+                            let (dx, dy) = if recenter { (0., 0.) } else { (s.dx, s.dy) };
+                            let dx = (dx + s.fx).clamp(left, right);
+                            let dy = (dy + s.fy).clamp(top, bottom);
+                            if !self.slots.slide_sight(
+                                o,
+                                b.at,
+                                offset(b.at, dx, dy, aspect),
+                                recenter,
+                                out,
+                            ) {
+                                s.reset_motion();
+                                continue;
                             }
-                            if self.slots.find(o).is_none() {
-                                self.slots.put(o, b.at, out);
-                            }
-                            s.dx = (s.dx + s.fx).clamp(left, right);
-                            s.dy = (s.dy + s.fy).clamp(top, bottom);
-                            self.slots.put(o, offset(b.at, s.dx, s.dy, aspect), out);
+                            s.dx = dx;
+                            s.dy = dy;
                             s.next = (idle > 0).then_some(now + u64::from(idle) * 1000);
                             s.source = Some(e.device);
                         }
@@ -605,8 +682,9 @@ impl Engine {
                 && b.modifiers.iter().all(|k| held(*k))
                 && !self.states[i].pressed
             {
-                self.locked = matches!(b.action, Action::ExitVehicle) || !self.locked;
-                reset_view = true;
+                let next = matches!(b.action, Action::ExitVehicle) || !self.locked;
+                reset_view |= self.locked != next;
+                self.locked = next;
             }
         }
         for (i, b) in self.profile.bindings.iter().enumerate() {
@@ -676,7 +754,10 @@ impl Engine {
                         if *all {
                             s.index = 0
                         }
-                        self.slots.put(o, points[s.index % points.len()], out);
+                        if !self.slots.put(o, points[s.index % points.len()], out) {
+                            s.next = None;
+                            continue;
+                        }
                         s.index = (s.index + 1) % points.len();
                         s.next = Some(now + u64::from(*ms) * 1000);
                     }
@@ -717,13 +798,13 @@ impl Engine {
                     }
                     Action::Tap { ms } | Action::Repeat { ms, .. } => {
                         self.slots.up(o, out);
-                        self.slots.put(
+                        let started = self.slots.put(
                             o,
                             random_point(b.at, b.params.random, &mut self.seed, aspect),
                             out,
                         );
                         s.index = 1;
-                        s.next = Some(now + u64::from(*ms) * 1000);
+                        s.next = started.then_some(now + u64::from(*ms) * 1000);
                     }
                     Action::Fire { .. } => {
                         self.slots.put(o, b.at, out);
@@ -776,23 +857,21 @@ impl Engine {
             }
         }
         if reset_view {
-            self.slots.free(POINTER, out);
-            self.stick_cursor = None;
+            self.reset_view(out)
+        }
+    }
+    fn reset_view(&mut self, out: &mut impl Sink) {
+        self.slots.free(POINTER, out);
+        self.stick_cursor = None;
+        if let Some(o) = self.slots.sight {
+            self.slots.up(o, out);
+            self.states[o.binding].reset_motion();
+        }
+        if self.profile.tuning.stick_cursor {
             for (i, b) in self.profile.bindings.iter().enumerate() {
-                if self.profile.tuning.stick_cursor
-                    && matches!(b.action, Action::Stick { axis: 1, .. })
-                {
+                if matches!(b.action, Action::Stick { axis: 1, .. }) {
                     self.slots.free(i, out);
                     self.states[i] = State::default();
-                }
-                if matches!(b.action, Action::Sight { .. }) {
-                    self.slots.free(i, out);
-                    let s = &mut self.states[i];
-                    s.dx = 0.;
-                    s.dy = 0.;
-                    s.fx = 0.;
-                    s.fy = 0.;
-                    s.next = None;
                 }
             }
         }
@@ -858,8 +937,7 @@ impl Engine {
                         if *all && s.index != 0 {
                             s.next = Some(now + u64::from(*interval) * 1000)
                         }
-                    } else if *all {
-                        self.slots.put(o, points[s.index], out);
+                    } else if *all && self.slots.put(o, points[s.index], out) {
                         s.index = (s.index + 1) % points.len();
                         s.next = Some(now + u64::from(*ms) * 1000)
                     }
@@ -871,8 +949,7 @@ impl Engine {
                             s.next = Some(now + u64::from(*interval) * 1000)
                         }
                     } else {
-                        s.index += 1;
-                        self.slots.put(
+                        if self.slots.put(
                             o,
                             random_point(
                                 b.at,
@@ -881,8 +958,10 @@ impl Engine {
                                 self.profile.height as f32 / self.profile.width as f32,
                             ),
                             out,
-                        );
-                        s.next = Some(now + u64::from(*ms) * 1000)
+                        ) {
+                            s.index += 1;
+                            s.next = Some(now + u64::from(*ms) * 1000)
+                        }
                     }
                 }
                 Action::Macro { steps, repeat } => {
@@ -959,36 +1038,15 @@ impl Engine {
                 }
                 _ => {
                     self.slots.up(o, out);
-                    s.dx = 0.;
-                    s.dy = 0.;
-                    s.fx = 0.;
-                    s.fy = 0.;
+                    s.reset_motion();
                 }
             }
         }
 
-        if let Some(lock) = mode {
+        if let Some(lock) = mode.filter(|v| *v != self.locked) {
             self.locked = lock;
+            self.reset_view(out);
             changed = true;
-            self.slots.free(POINTER, out);
-            self.stick_cursor = None;
-            for (i, b) in self.profile.bindings.iter().enumerate() {
-                if self.profile.tuning.stick_cursor
-                    && matches!(b.action, Action::Stick { axis: 1, .. })
-                {
-                    self.slots.free(i, out);
-                    self.states[i] = State::default();
-                }
-                if matches!(b.action, Action::Sight { .. }) {
-                    self.slots.free(i, out);
-                    let s = &mut self.states[i];
-                    s.next = None;
-                    s.dx = 0.;
-                    s.dy = 0.;
-                    s.fx = 0.;
-                    s.fy = 0.;
-                }
-            }
         }
         if changed {
             self.reconcile(0, now, out)

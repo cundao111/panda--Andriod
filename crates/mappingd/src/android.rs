@@ -1,6 +1,6 @@
 //! All JNI entry points use the calling Java thread. No local reference escapes its native frame.
-use super::service::{self, Output};
-use input_types::{Sink, Touch};
+use super::{output::Output, service};
+use input_types::Phase;
 use jni::{
     objects::{JClass, JStaticMethodID, JString},
     signature::{Primitive, ReturnType},
@@ -8,13 +8,12 @@ use jni::{
     JNIEnv,
 };
 use std::io;
-use touch_injector::Display;
+use touch_injector::{Display, Frame, FrameSink};
 struct Framework<'a> {
     env: JNIEnv<'a>,
     class: JClass<'a>,
     touch: JStaticMethodID,
     display: Display,
-    failed: bool,
 }
 impl Framework<'_> {
     fn call(&mut self, op: i32, slot: i32, x: i32, y: i32) -> bool {
@@ -36,12 +35,23 @@ impl Framework<'_> {
         result.unwrap_or(false)
     }
 }
-impl Sink for Framework<'_> {
-    fn emit(&mut self, t: Touch) {
-        let (x, y) = self.display.pixel(t.at);
-        if !self.call(t.phase as i32, t.slot as i32, x, y) {
-            self.failed = true
+impl FrameSink for Framework<'_> {
+    fn submit(&mut self, frame: Frame<'_>) -> bool {
+        let changes = frame.changes();
+        for (i, t) in changes.iter().enumerate() {
+            let (x, y) = self.display.pixel(t.at);
+            // Operation 5 stages a coordinate only. The last update submits
+            // one MotionEvent containing the coordinates of all active IDs.
+            let op = if t.phase == Phase::Move && i + 1 < changes.len() {
+                5
+            } else {
+                t.phase as i32
+            };
+            if !self.call(op, t.slot as i32, x, y) {
+                return false;
+            }
         }
+        true
     }
 }
 impl Output for Framework<'_> {
@@ -50,19 +60,14 @@ impl Output for Framework<'_> {
     }
     fn setup(&mut self, d: Display) -> io::Result<()> {
         self.display = d;
-        self.failed = false;
         if self.call(3, 0, 0, 0) {
             Ok(())
         } else {
             Err(io::Error::other("InputManager unavailable"))
         }
     }
-    fn failed(&self) -> bool {
-        self.failed
-    }
     fn stop(&mut self) {
         self.call(4, 0, 0, 0);
-        self.failed = false;
     }
 }
 #[no_mangle]
@@ -87,7 +92,6 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_serve<'a>(
                 height: 2,
                 rotation: 0,
             },
-            failed: false,
         };
         service::serve(uid as u32, &mut out)
     };

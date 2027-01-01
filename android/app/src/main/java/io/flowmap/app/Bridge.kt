@@ -71,6 +71,8 @@ object Bridge {
             pressure = if (op == 2) 0f else 1f
             size = 0.05f
         }
+        // A staged MOVE updates this pointer in the shared snapshot only.
+        if (op == 5) return true
         val shift = index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
         val action = when (op) {
             0 -> if (count == 1) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_POINTER_DOWN or shift

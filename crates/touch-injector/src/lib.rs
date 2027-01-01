@@ -1,4 +1,6 @@
 use input_types::*;
+mod dispatch;
+pub use dispatch::{Batch, Dispatcher, Frame, FrameSink};
 #[derive(Debug, Clone, Copy)]
 pub struct Display {
     pub width: u32,
@@ -19,37 +21,68 @@ impl Display {
 }
 #[derive(Default)]
 pub struct Encoder {
-    mask: u16,
+    active: [Option<u16>; CONTACTS],
 }
 impl Encoder {
-    pub fn encode(&mut self, t: Touch, d: Display, mut write: impl FnMut(u16, u16, i32)) {
-        if t.slot as usize >= CONTACTS {
-            return;
-        }
-        let bit = 1u16 << t.slot;
-        if (self.mask & bit == 0) != (t.phase == Phase::Down) {
-            return;
-        }
-        if t.phase == Phase::Down && self.mask == 0 {
-            write(1, 330, 1)
-        }
-        if t.phase == Phase::Up && self.mask == bit {
-            write(1, 330, 0)
-        }
-        write(3, 47, t.slot as i32);
-        if t.phase == Phase::Up {
-            write(3, 57, -1);
-            self.mask &= !bit
-        } else {
-            if t.phase == Phase::Down {
-                write(3, 57, t.tracking as i32);
-                self.mask |= bit
+    pub fn encode(&mut self, t: Touch, d: Display, write: impl FnMut(u16, u16, i32)) -> bool {
+        self.encode_changes(std::slice::from_ref(&t), d, write)
+    }
+    pub fn encode_frame(
+        &mut self,
+        frame: Frame<'_>,
+        d: Display,
+        write: impl FnMut(u16, u16, i32),
+    ) -> bool {
+        self.encode_changes(frame.changes(), d, write)
+    }
+    fn encode_changes(
+        &mut self,
+        changes: &[Touch],
+        d: Display,
+        mut write: impl FnMut(u16, u16, i32),
+    ) -> bool {
+        // Preflight the complete frame before exposing any part of it to write().
+        for t in changes {
+            let i = t.slot as usize;
+            if i >= CONTACTS
+                || !t.at.valid()
+                || match t.phase {
+                    Phase::Down => {
+                        self.active[i].is_some() || self.active.contains(&Some(t.tracking))
+                    }
+                    Phase::Move | Phase::Up => self.active[i] != Some(t.tracking),
+                }
+            {
+                return false;
             }
-            let (x, y) = d.pixel(t.at);
-            write(3, 53, x);
-            write(3, 54, y);
         }
-        write(0, 0, 0)
+        for t in changes {
+            let i = t.slot as usize;
+            if t.phase == Phase::Down {
+                if self.active.iter().all(Option::is_none) {
+                    write(1, 330, 1);
+                }
+                self.active[i] = Some(t.tracking);
+            } else if t.phase == Phase::Up {
+                self.active[i] = None;
+                if self.active.iter().all(Option::is_none) {
+                    write(1, 330, 0);
+                }
+            }
+            write(3, 47, t.slot as i32);
+            if t.phase == Phase::Up {
+                write(3, 57, -1);
+            } else {
+                if t.phase == Phase::Down {
+                    write(3, 57, t.tracking as i32);
+                }
+                let (x, y) = d.pixel(t.at);
+                write(3, 53, x);
+                write(3, 54, y);
+            }
+        }
+        write(0, 0, 0);
+        true
     }
 }
 #[cfg(any(target_os = "linux", target_os = "android"))]

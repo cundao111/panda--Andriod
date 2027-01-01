@@ -1,6 +1,6 @@
+use super::output::{Output, Writer};
 use daemon_ipc::{self as ipc, Command};
 use input_capture::Devices;
-use input_types::{Sink, Touch};
 use mapping_engine::Engine;
 #[cfg(target_os = "android")]
 use std::os::android::net::SocketAddrExt;
@@ -14,20 +14,12 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use touch_injector::{Display, Uinput};
-pub trait Output: Sink {
-    fn setup(&mut self, d: Display) -> io::Result<()>;
-    fn failed(&self) -> bool;
-    fn stop(&mut self);
-    fn name(&self) -> &'static str;
-}
+use touch_injector::{Display, Frame, FrameSink, Uinput};
 #[derive(Default)]
 struct Native(Option<Uinput>);
-impl Sink for Native {
-    fn emit(&mut self, t: Touch) {
-        if let Some(dev) = self.0.as_mut() {
-            dev.emit(t)
-        }
+impl FrameSink for Native {
+    fn submit(&mut self, frame: Frame<'_>) -> bool {
+        self.0.as_mut().is_some_and(|dev| dev.submit(frame))
     }
 }
 impl Output for Native {
@@ -35,9 +27,6 @@ impl Output for Native {
         self.0 = Some(Uinput::create(d)?);
         std::thread::sleep(Duration::from_millis(400));
         Ok(())
-    }
-    fn failed(&self) -> bool {
-        self.0.as_ref().is_some_and(|s| s.failed)
     }
     fn stop(&mut self) {
         self.0 = None
@@ -61,11 +50,9 @@ pub fn serve(uid: u32, out: &mut impl Output) -> io::Result<()> {
             continue;
         }
         let mut engine = None;
-        let result = session(stream, out, &mut engine);
-        if let Some(e) = engine.as_mut() {
-            e.clear(out)
-        }
-        out.stop();
+        let mut writer = Writer::new(out);
+        let result = session(stream, &mut writer, &mut engine);
+        writer.stop(&mut engine);
         match result {
             Ok(true) => break,
             Err(e) => eprintln!("session ended: {e}"),
@@ -76,7 +63,7 @@ pub fn serve(uid: u32, out: &mut impl Output) -> io::Result<()> {
 }
 fn session(
     mut stream: UnixStream,
-    out: &mut impl Output,
+    out: &mut Writer<'_, impl Output>,
     engine: &mut Option<Engine>,
 ) -> io::Result<bool> {
     stream.set_read_timeout(Some(Duration::from_millis(600)))?;
@@ -88,6 +75,7 @@ fn session(
     let mut seq = 0;
     let mut devices = Devices::default();
     let mut count = 0u64;
+    let mut resets = 0u64;
     let mut monitor: Option<crate::fps::worker::Monitor> = None;
     let mut peak = 0u64;
     loop {
@@ -95,13 +83,10 @@ fn session(
         if now - last > 2_500_000 {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        if out.failed() {
-            return Err(io::Error::other("touch output failed"));
-        }
         let mut handle = |event| {
             if let Some(e) = engine.as_mut() {
                 count += 1;
-                e.event(event, clock(), out)
+                out.run(|batch| e.event(event, clock(), batch))
             }
         };
         if now - last_scan > 2_000_000 {
@@ -110,7 +95,8 @@ fn session(
         }
         devices.mouse_capture(engine.as_ref().is_some_and(Engine::capture_mouse))?;
         if let Some(e) = engine.as_mut() {
-            e.mouse_available(devices.mouse_grabbed(), out);
+            out.run(|batch| e.mouse_available(devices.mouse_grabbed(), batch));
+            out.recover(e)?;
         }
         let wait = engine
             .as_ref()
@@ -121,12 +107,16 @@ fn session(
             if let Some(e) = engine.as_mut() {
                 count += 1;
                 let begin = clock();
-                e.device_event(event, id, begin, out);
+                if event.input == input_types::Input::Reset {
+                    resets += 1;
+                }
+                out.run(|batch| e.device_event(event, id, begin, batch));
                 peak = peak.max(clock() - begin);
             }
         })?;
         if let Some(e) = engine.as_mut() {
-            e.tick(clock(), out)
+            out.run(|batch| e.tick(clock(), batch));
+            out.recover(e)?;
         }
         if !ready {
             continue;
@@ -144,11 +134,8 @@ fn session(
             Command::Pause | Command::Shutdown => {
                 monitor = None;
                 shutdown = matches!(req.cmd, Command::Shutdown);
-                if let Some(mut prev) = engine.take() {
-                    prev.clear(out)
-                }
                 devices.detach();
-                out.stop()
+                out.stop(engine)
             }
             Command::Load { profile, fps } => {
                 monitor = None;
@@ -160,11 +147,8 @@ fn session(
                 };
                 match Engine::new(profile) {
                     Ok(next) => {
-                        if let Some(mut prev) = engine.take() {
-                            prev.clear(out)
-                        }
                         devices.detach();
-                        out.stop();
+                        out.stop(engine);
                         match out.setup(d) {
                             Ok(()) => {
                                 *engine = Some(next);
@@ -183,7 +167,8 @@ fn session(
             "pointer":engine.as_ref().and_then(Engine::pointer),
             "hide":engine.as_ref().map_or(0,|e|e.hide_presses),
             "cycle":engine.as_ref().map_or(0,|e|e.layout_presses),
-            "peak_us":peak, "fps":monitor.as_mut().and_then(|m|m.read()),
+            "input_resets":resets,"recenters":engine.as_ref().map_or(0,Engine::recenters),
+            "peak_us":peak, "recoveries":out.recoveries, "fps":monitor.as_mut().and_then(|m|m.read()),
             "grabbed": devices.mouse_grabbed(), "seq":seq, "error":error,
             "devices":devices.len(), "denied":devices.denied, "backend":out.name(), "events":count,
             "active":engine.is_some(), "enabled":engine.as_ref().is_some_and(Engine::enabled),

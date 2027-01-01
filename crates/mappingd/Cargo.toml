@@ -17,3 +17,10 @@ jni = "0.21"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+[dev-dependencies]
+input-types.workspace = true
+mapping-engine.workspace = true
+config-schema.workspace = true
+touch-injector.workspace = true
+input-capture.workspace = true

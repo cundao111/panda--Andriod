@@ -422,9 +422,9 @@ class OverlayService : Service() {
         }
         add("诊断") {
             val box=panel(screen)
-            val info=Channel.status
-            box.item(label("守护端诊断",18,ink,true))
-            box.item(label(if(info==null) "未连接" else "输出  ${info.optString("backend")}\n可读设备  ${info.optInt("devices")}\n权限受限节点  ${info.optInt("denied")}\n累计输入  ${info.optLong("events")}\n${Channel.issue}",14,muted))
+            val info=Channel.lastActive ?: Channel.status
+            box.item(label("守护端诊断 · 最近活动状态",18,ink,true))
+            box.item(label(if(info==null) "未连接" else "输出  ${info.optString("backend")}\n可读设备  ${info.optInt("devices")}\n权限受限节点  ${info.optInt("denied")}\n累计输入  ${info.optLong("events")}\n输入丢帧重置  ${info.optLong("input_resets")}\n输出恢复  ${info.optLong("recoveries")}\n布局回中  ${info.optLong("recenters")}\n触点申请被拒  ${info.optLong("refused")}\n${Channel.issue}",14,muted))
             box.item(btn("返回",true){render(true)})
         }
         add("结束映射") { stopSelf() }

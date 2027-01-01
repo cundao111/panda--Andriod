@@ -80,7 +80,7 @@ class MainActivity : Activity() {
         body.row(btn("手柄校准"){startActivity(Intent(this,CalibrationActivity::class.java))},
             btn("光标管理"){startActivity(Intent(this,CursorActivity::class.java))})
         body.item(btn("云端配置 · 备份与恢复"){startActivity(Intent(this,CloudActivity::class.java))})
-        body.item(label("FlowMap    0.3.0    ·    Android 7+",12,muted))
+        body.item(label("FlowMap    0.3.1    ·    Android 7+",12,muted))
         Channel.show()
         if (store.prefs.getBoolean("rootAuto", false) && Channel.status == null) {
             handler.postDelayed({ if (Channel.status == null && !isFinishing) activation.root(false) }, 1200)

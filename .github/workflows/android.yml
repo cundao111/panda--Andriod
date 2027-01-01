@@ -27,6 +27,7 @@ jobs:
           cargo fmt --all --check
           cargo check --locked --workspace --all-targets
           cargo test --locked --workspace
+          cargo run --locked --release -p mappingd --example sight_stress -- 180000
           cargo check --locked --workspace --target aarch64-linux-android --target armv7-linux-androideabi
       - uses: actions/setup-java@v5
         with:

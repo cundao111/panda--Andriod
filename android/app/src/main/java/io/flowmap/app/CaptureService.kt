@@ -35,6 +35,10 @@ class CaptureService : Service() {
     private var started=0L
     private var lastTime=Long.MIN_VALUE
     private var requestedSession=0L
+    @Volatile private var launched=false
+    @Volatile private var postedRevision=-1L
+    private var postedSession=0L
+    private var postedEnabled=false
     private var misses=0
     private var pkg=""
     private var slot=-1
@@ -87,7 +91,7 @@ class CaptureService : Service() {
                     check(error==""){error ?: "无法初始化识别库"}
                 }
             }
-            main.postDelayed({if(until==0L && !ending) end("未进入目标游戏，已停止共享")},35000)
+            main.postDelayed({if(!launched && !ending) end("未进入目标游戏，已停止共享")},35000)
         }.onFailure {end(it.message ?: "共享失败")}
         return START_NOT_STICKY
     }
@@ -111,8 +115,11 @@ class CaptureService : Service() {
     }
     fun foreground(target:String,layout:Int,enabled:Boolean){
         if(target!=pkg || slot!=layout){end();return}
-        if(enabled) until=SystemClock.elapsedRealtime()+850
-        else {
+        if(enabled) {
+            launched=true
+            until=SystemClock.elapsedRealtime()+850
+        } else if(until!=0L) {
+            postedRevision=-1
             until=0
             worker.post {guarded {cancel()}}
         }
@@ -124,12 +131,17 @@ class CaptureService : Service() {
         if(!allowed() || json!=config || !s.optBoolean("active")) return
         val session=s.optLong("session")
         val v=s.optJSONObject("vision")
+        val rev=v?.optLong("revision") ?: -2L
+        val enabled=s.optBoolean("enabled")
+        if(session==postedSession && rev==postedRevision && enabled==postedEnabled)return
+        postedSession=session
+        postedEnabled=enabled
+        postedRevision=rev
         worker.post {
             guarded {
-                if(!allowed() || session==0L) return@guarded
+                if(!allowed() || session==0L) {postedRevision=-1;return@guarded}
                 if(v==null) {end("请关闭旧守护端并重新激活，检查键位冲突");return@guarded}
                 if(!s.optBoolean("enabled")) {cancel();info="映射已暂停";return@guarded}
-                val rev=v.getLong("revision")
                 if(!v.optBoolean("auto")){
                     if(plan.session!=0L) cancel()
                     info="手动模式 · 点恢复自动继续"
@@ -206,7 +218,7 @@ class CaptureService : Service() {
         val frame=src.acquireLatestImage() ?: return
         frame.use {image->
             if(!armed) return
-            if(!valid()){detach();return}
+            if(!valid()){detach();schedule(300);return}
             if(image.timestamp>0 && image.timestamp<=lastTime) return
             if(image.timestamp>0) lastTime=image.timestamp
             detach()
@@ -220,7 +232,7 @@ class CaptureService : Service() {
         }
     }
     private fun deliver(id:String,position:Int,score:Double,ms:Double){
-        if(!valid()) return
+        if(!valid()) {schedule(300);return}
         val accepted=plan.decide(id,position,SystemClock.elapsedRealtime())
         if(accepted==null) {schedule(48);return}
         info=String.format(Locale.ROOT,"%s · %d 号位 · %.3f · %.2f ms",accepted.ifEmpty{"全局"},position,score,ms)

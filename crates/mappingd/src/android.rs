@@ -191,6 +191,7 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_prepareHud(
             return Err("请录入两种选中标记".into());
         }
         let bank = Recognizer::load(&json, &pkg, std::path::Path::new(&root))?;
+        bank.check_calibration()?;
         HUD.with(|cell| cell.replace(Some((bank, layout))));
         Ok(())
     })();

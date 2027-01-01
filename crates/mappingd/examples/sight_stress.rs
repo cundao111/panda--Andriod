@@ -113,7 +113,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     let mut keys = vec![sight, binding(12, Action::ExitVehicle)];
     let click = match case {
         "control" | "switch" => None,
-        "repeat" | "mixed" | "flood" | "keytap" | "vision" => {
+        "repeat" | "mixed" | "flood" | "keytap" | "vision" | "capture" => {
             Some(Action::Repeat { ms: 1, interval: 1 })
         }
         "exit" | "keyexit" => Some(Action::Macro {
@@ -159,7 +159,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         (Engine::new(profile).unwrap(), None)
     };
     let shortcuts = matches!(case, "keytap" | "keyexit");
-    if shortcuts {
+    if shortcuts || case == "capture" {
         e.enable_manual(weapons::CONFIG, 0).unwrap()
     }
     let mut trace = weapons::Trace::default();
@@ -178,8 +178,10 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         }
         _ => None,
     };
-    let timed = matches!(case, "repeat" | "vision");
+    let timed = matches!(case, "repeat" | "vision" | "capture");
     let mut latency = [0u64; 2001];
+    let mut max_ns = 0u128;
+    let mut over_ms = 0u64;
     let mut d = Dispatcher::default();
     let mut p = Probe::default();
     let mut decoder = Decoder::default();
@@ -198,6 +200,9 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     p.running = true;
     for j in 0..ms {
         let now = (j + 1) * 1000;
+        if case == "capture" {
+            d.dispatch(&mut p, |out| weapons::capture(&mut e, j, now, out));
+        }
         if shortcuts && j % 20 == 0 {
             d.dispatch(&mut p, |out| trace.hotkeys(&mut e, j, now, out));
         }
@@ -235,7 +240,10 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         }
         d.dispatch(&mut p, |out| e.tick(now, out));
         if let Some(start) = start {
-            latency[(start.elapsed().as_nanos() / 50).min(2000) as usize] += 1;
+            let ns = start.elapsed().as_nanos();
+            max_ns = max_ns.max(ns);
+            over_ms += u64::from(ns >= 1000000);
+            latency[(ns / 50).min(2000) as usize] += 1;
         }
         assert!(
             e.locked() && !d.failed() && p.live[0].is_some() && p.edge == 0,
@@ -252,7 +260,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
                 p.position
             );
         }
-        if flood.is_some() {
+        if flood.is_some() || case == "capture" {
             let origin = if j == 0 || lifts != p.lifts {
                 Point::new(0.7, 0.5)
             } else {
@@ -284,7 +292,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
             n += b;
             if n * 100 >= ms * 99 {
                 println!(
-                    "input case={case} radius={radius} p99_bucket_ns={} over_100us={}",
+                    "input case={case} radius={radius} p99_bucket_ns={} over_100us={} max_ns={max_ns} at_least_1ms={over_ms}",
                     i * 50,
                     latency[2000]
                 );
@@ -327,6 +335,7 @@ fn main() {
         }
         run("flood", ms, r);
         run("vision", ms, r);
+        run("capture", ms, r);
     }
     weapons::measure();
 }

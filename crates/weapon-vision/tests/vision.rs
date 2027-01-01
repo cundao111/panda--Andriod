@@ -205,3 +205,19 @@ fn thresholds_and_template_budget_are_enforced() {
     let mut r = bank(MAX_TEMPLATES);
     assert!(r.add(class(1), frame(&clean(1))).is_err());
 }
+
+#[test]
+fn calibration_rejects_identical_slots_or_mislabeled_guns() {
+    let mut r = bank(8);
+    assert!(r.check_calibration().is_err());
+    r.add(Label::Primary, frame(&clean(4))).unwrap();
+    r.add(Label::Secondary, frame(&clean(6))).unwrap();
+    r.check_calibration().unwrap();
+    r.add(Label::Secondary, frame(&clean(4))).unwrap();
+    assert!(r.check_calibration().is_err());
+    let mut r = bank(8);
+    r.add(Label::Primary, frame(&clean(4))).unwrap();
+    r.add(Label::Secondary, frame(&clean(6))).unwrap();
+    r.add(class(1), frame(&clean(0))).unwrap();
+    assert!(r.check_calibration().is_err());
+}

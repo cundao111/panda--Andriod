@@ -170,6 +170,16 @@ impl Bank {
         let Some(s) = Signature::extract(frame) else {
             return Decision::reject(Reject::InsufficientDetail);
         };
+        self.compare(&s, settings)
+    }
+    pub fn verify(&self, settings: &Vision) -> bool {
+        self.0.iter().all(|(label, templates)| {
+            templates
+                .iter()
+                .all(|sample| self.compare(sample, settings).label == Some(label))
+        })
+    }
+    fn compare(&self, s: &Signature, settings: &Vision) -> Decision<'_> {
         let (mut best, mut second, mut winner) = (0f32, 0f32, None);
         for (label, samples) in &self.0 {
             let score = samples

@@ -236,3 +236,95 @@ fn reader_expires_while_a_real_producer_is_parked() {
     detect(&mut c, 2_601_000, Weapon("akm", Hip));
     assert_eq!(r.sample(2_661_000).x, 0.5);
 }
+
+fn live() -> (weapon_runtime::Manual, Reader) {
+    let mut profile =
+        config_schema::Profile::parse(include_str!("../../../examples/training.json")).unwrap();
+    profile.package = PACKAGE.into();
+    let mut data = cfg();
+    data["hotkeys"] = json!({"next":66,"previous":65,"reset":67,"ads":273});
+    weapon_runtime::Manual::new(&profile, &data.to_string(), 0).unwrap()
+}
+#[test]
+fn physical_switch_supersedes_capture_and_manual_wins() {
+    let (mut m, mut r) = live();
+    assert!(m.select("@start", 0));
+    let (_, token, ms) = m.vision_state(0);
+    assert_eq!(ms, 180);
+    assert!(!m.observe(token, "akm", 1, 180000));
+    assert!(m.observe(token, "m416", 5, 190000));
+    assert!(!m.observe(token, "akm", 0, 195000));
+    assert_eq!(r.sample(260000).x, 2.);
+    let old = m.vision_state(260000).1;
+    m.edge(2, true, 270000);
+    assert!(!m.observe(old, "akm", 0, 280000));
+    assert_eq!(r.sample(380000).x, 1.);
+    let current = m.vision_state(380000).1;
+    assert!(m.observe(current, "akm", 5, 460000));
+    assert_eq!(r.sample(530000).x, 0.5);
+    let old = m.vision_state(530000).1;
+    m.edge(66, true, 530000);
+    let id = m.status().0.to_owned();
+    assert!(m.select("@start", 540000));
+    assert!(!m.vision_state(540000).0);
+    assert!(!m.observe(old, "m416", 0, 750000));
+    assert!(m.select("@stop", 780000));
+    assert_eq!(m.status().0, id);
+    assert!(m.select("@auto", 800000));
+    assert!(m.vision_state(800000).0);
+    m.edge(67, true, 810000);
+    assert!(!m.vision_state(810000).0);
+    assert_eq!(m.status().0, "");
+}
+
+#[test]
+fn ads_does_not_extend_capture_ttl_and_revocation_fades() {
+    let (mut m, mut r) = live();
+    assert!(m.select("@auto", 0));
+    let token = m.vision_state(0).1;
+    assert!(m.observe(token, "m416", 10, 200000));
+    assert_eq!(r.sample(270000).x, 2.);
+    m.edge(273, true, 2520000);
+    assert_eq!(r.sample(2600000).y, 1.5);
+    assert!((r.sample(2740000).y - 1.25).abs() < 0.00001);
+    assert_eq!(r.sample(2790000), Gains::default());
+    m.expire(2790000);
+    assert_eq!(m.status().0, "");
+    let token = m.vision_state(2800000).1;
+    assert!(!m.observe(token, "m416", 2500, 5500000));
+    assert!(m.observe(token, "m416", 1, 5500000));
+    assert_eq!(r.sample(5580000).y, 1.5);
+    assert!(m.select("@stop", 5600000));
+    assert_eq!(r.sample(5650000).y, 1.25);
+    assert_eq!(r.sample(5700000), Gains::default());
+}
+
+#[test]
+fn wheel_reload_and_ads_invalidate_inflight_results() {
+    let (mut m, _reader) = live();
+    m.select("@auto", 0);
+    for (i, key) in [
+        input_types::WHEEL_UP,
+        input_types::WHEEL_DOWN,
+        19,
+        273,
+        2,
+        3,
+        4,
+        5,
+        6,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = (i as u64 + 1) * 500000;
+        let old = m.vision_state(t).1;
+        m.edge(key, true, t);
+        m.edge(key, false, t + 100);
+        let (_, rev, wait) = m.vision_state(t + 100);
+        assert_ne!(old, rev);
+        assert_eq!(wait, 180);
+        assert!(!m.observe(old, "akm", 0, t + 210000));
+        assert!(m.observe(rev, "akm", 10, t + 211000));
+    }
+}

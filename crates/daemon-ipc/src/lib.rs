@@ -191,3 +191,21 @@ mod weapon_tests {
         }
     }
 }
+
+#[test]
+fn capture_ping_carries_only_bounded_result_data() {
+    let mut buf = vec![];
+    write(&mut buf,br#"{"v":1,"seq":4,"op":"ping","session":2,"observation":{"id":"akm","revision":9,"age_ms":22}}"#).unwrap();
+    let Command::Ping {
+        session,
+        observation: Some(o),
+        select: None,
+    } = read(&mut buf.as_slice()).unwrap().cmd
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (session, o.revision, o.age_ms, o.id.as_str()),
+        (2, 9, 22, "akm")
+    );
+}

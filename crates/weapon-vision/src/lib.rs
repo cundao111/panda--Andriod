@@ -37,6 +37,20 @@ impl Recognizer {
             count: 0,
         })
     }
+    /// Calibration guard. Do this once off the capture path. A template that
+    /// cannot win against another class even on itself is not safe to deploy.
+    pub fn check_calibration(&self) -> Result<(), String> {
+        if !self.slots.contains(&Label::Primary)
+            || !self.slots.contains(&Label::Secondary)
+            || !self.slots.verify(&self.settings)
+        {
+            return Err("一、二号高亮标记太相似或缺失，请框选能区分槽位的高亮区域并重新录入".into());
+        }
+        if !self.icons.verify(&self.settings) {
+            return Err("不同枪械模板过于相似，请移除重复样本并重新框选".into());
+        }
+        Ok(())
+    }
     pub fn template_count(&self) -> usize {
         self.count
     }

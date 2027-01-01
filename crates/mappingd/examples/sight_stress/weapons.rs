@@ -267,3 +267,69 @@ impl Flood {
         Self { clock, handle }
     }
 }
+
+/// Exercise the exact daemon entry points, including light and heavy stale-frame races.
+pub fn capture(
+    e: &mut mapping_engine::Engine,
+    ms: u64,
+    now: u64,
+    out: &mut impl input_types::Sink,
+) {
+    use input_types::{Event, Input};
+    let trigger = match (ms / 500) % 4 {
+        0 => 2,
+        1 => 3,
+        2 => input_types::WHEEL_UP,
+        _ => input_types::WHEEL_DOWN,
+    };
+    let key = |e: &mut mapping_engine::Engine, k, out: &mut _| {
+        for v in [true, false] {
+            e.event(
+                Event {
+                    device: 2,
+                    input: Input::Key(k, v),
+                },
+                now,
+                out,
+            )
+        }
+    };
+    match ms % 500 {
+        0 => {
+            assert!(e.select_weapon("@auto", now));
+            let stale = e.vision_state(now).unwrap().1;
+            key(e, trigger, out);
+            assert!(!e.observe_weapon(stale, "a", 0, now));
+        }
+        179 => {
+            let rev = e.vision_state(now).unwrap().1;
+            assert!(!e.observe_weapon(rev, "a", 0, now));
+        }
+        235 => {
+            let rev = e.vision_state(now).unwrap().1;
+            let id = match (ms / 500) % 3 {
+                0 => "a",
+                1 => "b",
+                _ => "",
+            };
+            assert!(e.observe_weapon(rev, id, 5, now));
+            assert_eq!(e.manual_status().unwrap().0, id);
+            assert!(!e.observe_weapon(rev, "b", 0, now));
+        }
+        360 => {
+            assert!(e.vision_state(now).unwrap().0);
+            assert_eq!(e.manual_status().unwrap().0, "");
+        }
+        380 => {
+            let stale = e.vision_state(now).unwrap().1;
+            key(e, 87, out);
+            assert!(!e.observe_weapon(stale, "b", 0, now));
+            assert!(e.select_weapon("@stop", now));
+            assert_eq!(e.manual_status().unwrap().0, "a");
+        }
+        440 => {
+            assert!(e.select_weapon("", now));
+        }
+        _ => {}
+    }
+}

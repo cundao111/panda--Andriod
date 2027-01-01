@@ -40,6 +40,7 @@ fn main() {
         .map(|s| s.parse::<usize>().unwrap())
         .unwrap_or(5000);
     assert!((100..=100000).contains(&n));
+    hud_replay(n);
     let bank8 = bank(8);
     let (mut correct, mut wrong, mut rejected, mut false_positives) = (0, 0, 0, 0);
     for id in 0..8 {
@@ -218,4 +219,59 @@ fn demo(dir: String) -> Result<(), Box<dyn std::error::Error>> {
     }
     fs::write(root.join("cases.json"), serde_json::to_vec_pretty(&tests)?)?;
     Ok(())
+}
+
+/// Synthetic ImageReader-like layout. Both guns remain visible even when the
+/// independent slot marker is obscured. Row padding must never enter the ROI.
+fn hud_replay(runs: usize) {
+    use config_schema::weapon::{HudLayout, Roi};
+    use weapon_vision::{Label, HEIGHT, WIDTH};
+    let (w, h) = (1920, 864);
+    let pitch = w * 4 + 64;
+    let mut surface = vec![0x55; pitch * h];
+    let regions = [(870, 672), (1050, 672), (960, 752)];
+    let roi = |(x, y): (usize, usize)| Roi {
+        x: x as f32 / w as f32,
+        y: y as f32 / h as f32,
+        width: WIDTH as f32 / w as f32,
+        height: HEIGHT as f32 / h as f32,
+    };
+    let layout = HudLayout {
+        primary: roi(regions[0]),
+        secondary: roi(regions[1]),
+        active_marker: Some(roi(regions[2])),
+        ads_marker: None,
+    };
+    let mut r = bank(32);
+    let markers = [clean(5), clean(7), vec![33; WIDTH * HEIGHT]];
+    r.add(Label::Primary, frame(&markers[0])).unwrap();
+    r.add(Label::Secondary, frame(&markers[1])).unwrap();
+    let paint = |surface: &mut [u8], (x, y): (usize, usize), img: &[u8]| {
+        for (dy, line) in img.as_chunks::<WIDTH>().0.iter().enumerate() {
+            let at = (y + dy) * pitch + 4 * x;
+            for (rgba, &v) in surface[at..at + 4 * WIDTH]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(line)
+            {
+                rgba.copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+    };
+    paint(&mut surface, regions[0], &clean(0));
+    paint(&mut surface, regions[1], &clean(1));
+    let mut times = Vec::with_capacity(runs);
+    let expected = [Some(class(0)), Some(class(1)), None];
+    for i in 0..runs {
+        let index = i % 3;
+        paint(&mut surface, regions[2], &markers[index]);
+        let start = Instant::now();
+        let f = Frame::rgba(black_box(&surface), w, h, pitch).unwrap();
+        let result = black_box(r.hud(f, &layout));
+        times.push(start.elapsed().as_nanos());
+        assert_eq!(result.held.label, expected[index].as_ref());
+    }
+    times.sort_unstable();
+    println!("hud_replay rgba=1920x864 stride={pitch} icons=32 markers=2 frames={runs} unknown={} wrong=0 p50={}ns p99={}ns max={}ns",runs/3,times[runs/2],times[runs*99/100],times[runs-1]);
 }

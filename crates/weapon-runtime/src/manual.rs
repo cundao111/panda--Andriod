@@ -63,7 +63,9 @@ impl Manual {
         self.writer.publish(selection, now);
     }
     fn invalidate(&mut self, now: u64) {
-        self.revision = self.revision.wrapping_add(1);
+        // Acknowledgements advance by one. A key or mode change must never
+        // look like an acknowledgement, even after a delayed IPC round trip.
+        self.revision = self.revision.wrapping_add(2);
         self.ready_at =
             now.saturating_add(u64::from(self.writer.config.recognition.trigger_delay_ms) * 1000);
     }

@@ -66,8 +66,8 @@ class WeaponActivity : Activity() {
             .setPositiveButton("保存"){_,_-> save(true)}
             .setNegativeButton("放弃"){_,_-> finish()}.setNeutralButton("继续编辑",null).show()
     }
-    private fun save(close:Boolean) {
-        runCatching {
+    private fun save(close:Boolean):Boolean {
+        return runCatching {
             require(store.slot(pkg)==slot) { "当前布局已变更，请返回后重新进入" }
             Weapons.validate(config)
             val issue = requireNotNull(Bridge.validateWeapons(store.read(pkg).toString(),config.toString()))
@@ -76,7 +76,8 @@ class WeaponActivity : Activity() {
             dirty=false
             toast("已保存至「${store.name(pkg)}」，回到游戏后生效")
             if(close) finish() else draw()
-        }.onFailure { toast(it.message ?: "保存失败") }
+            true
+        }.getOrElse { toast(it.message ?: "保存失败");false }
     }
     private fun draw() {
         body.removeAllViews()
@@ -116,8 +117,7 @@ class WeaponActivity : Activity() {
             item(label("自动识别",18,ink,true))
             item(label("先保存当前配置，再用游戏截图框选武器栏、录入模板。每次启动由系统询问屏幕共享权限。",13,muted))
             item(btn("保存并校准武器栏",true){
-                save(false)
-                if(!dirty && store.slot(pkg)==slot) startActivityForResult(Intent(this@WeaponActivity,HudActivity::class.java)
+                if(save(false)) startActivityForResult(Intent(this@WeaponActivity,HudActivity::class.java)
                     .putExtra("target",pkg),44)
             })
         }

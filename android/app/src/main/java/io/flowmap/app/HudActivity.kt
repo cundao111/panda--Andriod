@@ -37,6 +37,13 @@ class HudActivity:Activity(){
     private val io=Executors.newSingleThreadExecutor()
     private var busy=false
     private var source=""
+    // A copied layout may still reference a removed sample.
+    private val touched=mutableSetOf<String>()
+    private fun collectUnused() {
+        val refs=store.prefs.all.filterKeys{it.startsWith("weapons:")}.values.filterIsInstance<String>()
+        val unused=touched.filter { path->refs.none{it.contains(path.substringAfterLast('/'))} }
+        io.execute{for(name in unused) File(filesDir,name).delete()}
+    }
     private val path get()="weapons:$pkg:$slot"
     private fun message(text:String){summary.text=text}
     private fun JSONObject.obj(key:String)=optJSONObject(key) ?: JSONObject().also{put(key,it)}
@@ -79,6 +86,7 @@ class HudActivity:Activity(){
             }
         }
         body.item(menu)
+        body.row(btn("精调像素"){fineTune()},btn("清除选框"){if(ready()){hud.remove(region);refresh()}})
         box=CropView()
         body.addView(box,LinearLayout.LayoutParams(-1,dp(260)))
         preview=ImageView(this).apply{setBackgroundColor(ink);scaleType=ImageView.ScaleType.FIT_CENTER}
@@ -107,7 +115,7 @@ class HudActivity:Activity(){
         out.putInt("slot",slot);out.putString("cfg",cfg.toString());out.putString("source",source)
         super.onSaveInstanceState(out)
     }
-    override fun onDestroy(){io.shutdown();super.onDestroy()}
+    override fun onDestroy(){if(isFinishing)collectUnused();io.shutdown();super.onDestroy()}
     private fun save():Boolean=runCatching {
         check(ready())
         check(store.slot(pkg)==slot && store.weapons(pkg,slot).toString()==source){"布局已变更，请重新进入"}
@@ -116,6 +124,7 @@ class HudActivity:Activity(){
         require(issue==""){issue ?: "无效的配置"}
         source=cfg.toString()
         store.prefs.edit().putString(path,source).apply()
+        collectUnused()
         message("已保存至当前布局")
         true
     }.getOrElse{toast(it.message ?: "保存失败");false}
@@ -131,6 +140,32 @@ class HudActivity:Activity(){
             for(w in guns()) append("\n"+w.getString("name")+"    "+(w.optJSONArray("templates")?.length() ?: 0)+" 张")
         }
         if(bmp!=null)message("当前 · ${labels[region]}    ${bmp.width} × ${bmp.height}")
+    }
+    private fun fineTune(){
+        if(!ready())return
+        val b=bitmap ?: run {toast("请先选择一张截图");return}
+        val rect=runCatching{HudBox.pixels(hud.getJSONObject(region),b.width,b.height)}.getOrElse{
+            toast("请先在截图上框选");return
+        }
+        val form=stack().apply{setPadding(dp(18),dp(4),dp(18),dp(8))}
+        val fields=listOf("左","上","右","下").mapIndexed{i,name->
+            val field=EditText(this).apply{
+                inputType=android.text.InputType.TYPE_CLASS_NUMBER
+                setText(rect[i].toString());selectAll()
+            }
+            form.row(label(name),field,btn("−"){field.setText(((field.text.toString().toIntOrNull() ?: 0)-1).toString())},
+                btn("＋"){field.setText(((field.text.toString().toIntOrNull() ?: 0)+1).toString())})
+            field
+        }
+        AlertDialog.Builder(this).setTitle(labels[region]+" · "+b.width+" × "+b.height)
+            .setView(ScrollView(this).apply{addView(form)}).setNegativeButton("取消",null)
+            .setPositiveButton("应用"){_,_->runCatching{
+                val v=fields.map{it.text.toString().toInt()}
+                require(v[0]>=0 && v[1]>=0 && v[2]<=b.width && v[3]<=b.height && v[2]>v[0] && v[3]>v[1])
+                val r=HudBox.region(v[0].toFloat()/b.width,v[1].toFloat()/b.height,v[2].toFloat()/b.width,v[3].toFloat()/b.height)
+                HudBox.pixels(r,b.width,b.height)
+                hud.put(region,r);refresh()
+            }.onFailure{toast("请检查选区边界，宽高至少 8 像素")}}.show()
     }
     private fun crop(key:String):Bitmap{
         val b=requireNotNull(bitmap){"请先选择截图"}
@@ -151,6 +186,7 @@ class HudActivity:Activity(){
             val list=row.array(field)
             require(list.length()<16){"每类最多 16 张"}
             val path="hud/"+UUID.randomUUID().toString()+".png"
+            touched.add(path)
             val f=File(filesDir,path)
             background({
                 f.parentFile!!.mkdirs()
@@ -172,6 +208,8 @@ class HudActivity:Activity(){
         if(choices.isEmpty()){toast("暂无模板");return}
         AlertDialog.Builder(this).setTitle("移除当前布局的模板").setItems(choices.map{it.first}.toTypedArray()){_,i->
             val (_,a,j)=choices[i]
+            val name=a.getString(j)
+            if(name.matches(Regex("hud/[a-f0-9-]{36}[.]png")))touched.add(name)
             a.remove(j);refresh();message("已从列表移除，保存后生效")
         }.show()
     }

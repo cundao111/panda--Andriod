@@ -868,3 +868,95 @@ fn every_report_switches_while_all_nine_other_slots_are_held() {
     e.clear(&mut v);
     assert_eq!(check(&v), CONTACTS);
 }
+
+fn hot_config() -> String {
+    WEAPONS.replace("\"version\":1",r#""version":1,"hotkeys":{"previous":65,"next":66,"reset":67,"ads":273,"toggle_ads":false}"#)
+        .replace("\"name\":\"A\"",r#""name":"A","manual_key":87"#)
+}
+#[test]
+fn manual_shortcuts_are_physical_edges_and_do_not_steal_view() {
+    let mut e = make(vec![(41, sight())]);
+    e.enable_manual(&hot_config(), 0).unwrap();
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    send(&mut e, 0, Input::Move(1, 1), 1, &mut v);
+    for dev in [0, 0, 1] {
+        send(&mut e, dev, Input::Key(66, true), 2, &mut v);
+    }
+    assert_eq!(e.manual_status(), Some(("a", "A", false)));
+    for dev in [1, 0] {
+        send(&mut e, dev, Input::Key(66, false), 3, &mut v);
+    }
+    send(&mut e, 0, Input::Move(4, 4), 60002, &mut v);
+    close_point(&v[2], 0.509, 0.513);
+    send(&mut e, 0, Input::Key(66, true), 60003, &mut v);
+    assert_eq!(e.manual_status(), Some(("b", "B", false)));
+    send(&mut e, 0, Input::Key(87, true), 60004, &mut v);
+    assert_eq!(e.manual_status(), Some(("a", "A", false)));
+    assert!(!e.select_weapon("unlisted", 60005));
+    send(&mut e, 0, Input::Key(67, true), 60006, &mut v);
+    send(&mut e, 0, Input::Move(4, 4), 160006, &mut v);
+    close_point(&v[3], 0.513, 0.517);
+    assert_eq!(e.manual_status(), Some(("", "全局", false)));
+    assert!(v.iter().all(|t| t.slot == 0 && t.tracking == v[0].tracking));
+    e.clear(&mut v);
+    check(&v);
+}
+#[test]
+fn manual_ads_preserves_shared_binding_and_releases_on_disconnect() {
+    let mut e = make(vec![(41, sight()), (273, Action::Hold)]);
+    e.enable_manual(&hot_config(), 0).unwrap();
+    assert!(e.select_weapon("a", 0));
+    let mut v = vec![];
+    send(&mut e, 0, Input::Key(41, true), 0, &mut v);
+    send(&mut e, 0, Input::Move(2, 2), 60000, &mut v);
+    send(&mut e, 1, Input::Key(273, true), 61000, &mut v);
+    assert_eq!(v[2].slot, 1);
+    assert_eq!(e.manual_status(), Some(("a", "A", true)));
+    send(&mut e, 0, Input::Move(2, 2), 101000, &mut v);
+    close_point(&v[3], 0.506, 0.509);
+    send(&mut e, 1, Input::Gone, 102000, &mut v);
+    assert_eq!(e.manual_status(), Some(("a", "A", false)));
+    assert_eq!(v[4].phase, Phase::Up);
+    assert_eq!(v[4].slot, 1);
+    e.clear(&mut v);
+    check(&v);
+}
+#[test]
+fn manual_startup_toggle_disabled_entries_and_f10() {
+    let cfg = hot_config()
+        .replace("\"toggle_ads\":false", "\"toggle_ads\":true")
+        .replace("\"version\":1", r#""version":1,"initial":"a""#)
+        .replace(
+            "\"name\":\"B\",\"enabled\":true",
+            r#""name":"B","enabled":false"#,
+        );
+    let mut e = make(vec![(41, sight())]);
+    e.enable_manual(&cfg, 0).unwrap();
+    let mut v = vec![];
+    assert_eq!(e.manual_status(), Some(("a", "A", false)));
+    for k in [65, 66, 273] {
+        for down in [true, false] {
+            send(&mut e, 1, Input::Key(k, down), 1000, &mut v)
+        }
+    }
+    assert_eq!(e.manual_status(), Some(("a", "A", true)));
+    assert!(!e.select_weapon("b", 2000));
+    send(&mut e, 0, Input::Key(68, true), 3000, &mut v);
+    assert!(!e.select_weapon("a", 4000));
+    assert_eq!(e.manual_status(), Some(("", "全局", false)));
+    assert!(v.is_empty());
+}
+#[test]
+fn manual_shortcuts_reject_layout_and_reserved_conflicts() {
+    let mut e = make(vec![(41, sight()), (17, pad())]);
+    for key in [41, 17, 30, 68, 66, 273] {
+        let c = hot_config().replace("\"manual_key\":87", &format!("\"manual_key\":{key}"));
+        assert!(e.enable_manual(&c, 0).is_err(), "{key}");
+    }
+    assert!(e.manual_status().is_none());
+    e.enable_manual(&hot_config(), 0).unwrap();
+    assert!(e.select_weapon("a", 0));
+    assert!(e.enable_manual("{}", 0).is_err());
+    assert_eq!(e.manual_status(), Some(("a", "A", false)));
+}

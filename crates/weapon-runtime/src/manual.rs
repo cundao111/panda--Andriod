@@ -7,6 +7,7 @@ pub struct Manual {
     writer: Controller,
     active: Vec<usize>,
     current: Option<usize>,
+    direct: [Option<u8>; input_types::KEYS],
     ads: bool,
 }
 
@@ -22,6 +23,13 @@ impl Manual {
             .enumerate()
             .filter_map(|(i, w)| w.enabled.then_some(i))
             .collect();
+        let mut direct = [None; input_types::KEYS];
+        // The schema caps this list at 128 and validates every key code.
+        for (slot, &index) in active.iter().enumerate() {
+            if let Some(key) = cfg.weapons[index].manual_key {
+                direct[usize::from(key)] = Some(slot as u8);
+            }
+        }
         let current = active
             .iter()
             .position(|&i| Some(&cfg.weapons[i].id) == cfg.initial.as_ref());
@@ -29,6 +37,7 @@ impl Manual {
         let mut manual = Self {
             writer,
             active,
+            direct,
             current,
             ads: false,
         };
@@ -95,12 +104,8 @@ impl Manual {
         } else if key == h.previous {
             let n = self.active.len();
             self.current = Some((self.current.unwrap_or(0) + n - 1) % n)
-        } else if let Some(i) = self
-            .active
-            .iter()
-            .position(|&i| self.writer.config.weapons[i].manual_key == Some(key))
-        {
-            self.current = Some(i)
+        } else if let Some(&Some(i)) = self.direct.get(usize::from(key)) {
+            self.current = Some(usize::from(i))
         } else {
             return;
         }

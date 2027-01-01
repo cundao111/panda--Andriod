@@ -113,8 +113,8 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     let mut keys = vec![sight, binding(12, Action::ExitVehicle)];
     let click = match case {
         "control" | "switch" => None,
-        "repeat" | "mixed" | "flood" => Some(Action::Repeat { ms: 1, interval: 1 }),
-        "exit" => Some(Action::Macro {
+        "repeat" | "mixed" | "flood" | "keytap" => Some(Action::Repeat { ms: 1, interval: 1 }),
+        "exit" | "keyexit" => Some(Action::Macro {
             repeat: true,
             steps: vec![
                 Step::KeyDown { key: 12 },
@@ -156,6 +156,10 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     } else {
         (Engine::new(profile).unwrap(), None)
     };
+    let shortcuts = matches!(case, "keytap" | "keyexit");
+    if shortcuts {
+        e.enable_manual(weapons::CONFIG, 0).unwrap()
+    }
     let mut trace = weapons::Trace::default();
     let flood = (case == "flood").then(|| weapons::Flood::start(writer.take().unwrap()));
     let mut d = Dispatcher::default();
@@ -176,6 +180,9 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     p.running = true;
     for j in 0..ms {
         let now = (j + 1) * 1000;
+        if shortcuts && j % 20 == 0 {
+            d.dispatch(&mut p, |out| trace.hotkeys(&mut e, j, now, out));
+        }
         if let Some(c) = &mut writer {
             trace.step(c, j, now)
         }
@@ -214,7 +221,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         );
         assert_eq!(p.moves, j + 1);
         assert_eq!(p.lifts, e.recenters(), "unexplained lift at {j}");
-        if writer.is_some() {
+        if shortcuts || writer.is_some() {
             let target = trace.expected(j, dx, dy, radius);
             assert_eq!(p.lifts, trace.lifts, "unexpected recenter at {j}");
             assert!(
@@ -245,7 +252,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     if let Some(f) = flood {
         println!("concurrent publications={}", f.finish());
     }
-    if writer.is_some() {
+    if shortcuts || writer.is_some() {
         println!(
             "selections={} reference_lifts={} unexpected_lifts=0",
             trace.selections, trace.lifts
@@ -271,6 +278,13 @@ fn main() {
         }
         let switching = run("switch", ms, r);
         assert_eq!(run("mixed", ms, r), switching);
+        for case in ["keytap", "keyexit"] {
+            assert_eq!(
+                run(case, ms, r),
+                switching,
+                "manual shortcut interrupted sight"
+            );
+        }
         run("flood", ms, r);
     }
     weapons::measure();

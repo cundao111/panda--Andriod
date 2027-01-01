@@ -164,6 +164,9 @@ class OverlayService : Service() {
                         render(false)
                     }
                     val w=s?.optJSONObject("weapon")
+                    if(selector!=null && (w==null || s?.optBoolean("enabled")!=true)){
+                        remove(selector);selector=null
+                    }
                     val caption=if(w!=null && weaponConfig!=null && (state=="流键" || state=="视角")){
                         val name=w.optString("name").take(6)
                         name+"\n"+if(w.optBoolean("ads"))"开镜" else state
@@ -253,11 +256,11 @@ class OverlayService : Service() {
             box.item(btn(title,id==w?.optString("id")){choose(id)})
         }
         box.item(btn("编辑键位"){close();enterEditor()})
-        val menu=ScrollView(this).apply{addView(box)}
+        val menu=ScrollView(this).apply{addView(box);background=round(Color.WHITE)}
         // This compact window never takes focus and never pauses the mapping session.
         val p=params(false,true).apply{
             width=minOf(dp(244),dimensions.x-dp(20))
-            height=minOf(dp(420),dimensions.y-dp(50))
+            height=minOf(dp(420),dimensions.y-dp(50),dp(34+box.childCount*53))
             x=if(pos.x+pos.width+width<dimensions.x)pos.x+pos.width else (pos.x-width).coerceAtLeast(0)
             y=pos.y.coerceIn(0,(dimensions.y-height).coerceAtLeast(0))
         }

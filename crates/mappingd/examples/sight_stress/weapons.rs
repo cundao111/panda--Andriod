@@ -14,9 +14,10 @@ use weapon_runtime::{Aim, Controller, Observation};
 pub const CONFIG: &str = r#"{"version":1,"package":"stress.local","enabled":true,
 "recognition":{"transition_ms":8,"aim_transition_ms":4,"fallback_ms":8,
 "poll_interval_ms":100,"result_ttl_ms":100},
+"hotkeys":{"previous":65,"next":66,"reset":67,"ads":273},
 "weapons":[
-{"id":"a","name":"A","enabled":true,"sensitivity":{"x":1.25,"y":0.75,"hip_multiplier":1,"ads_multiplier":0.5,"recoil_multiplier":1}},
-{"id":"b","name":"B","enabled":true,"sensitivity":{"x":0.75,"y":1.25,"hip_multiplier":1,"ads_multiplier":1,"recoil_multiplier":1}}
+{"id":"a","name":"A","manual_key":87,"enabled":true,"sensitivity":{"x":1.25,"y":0.75,"hip_multiplier":1,"ads_multiplier":0.5,"recoil_multiplier":1}},
+{"id":"b","name":"B","manual_key":88,"enabled":true,"sensitivity":{"x":0.75,"y":1.25,"hip_multiplier":1,"ads_multiplier":1,"recoil_multiplier":1}}
 ]}"#;
 
 fn submit(c: &mut Controller, now: u64, result: Observation<'_>) {
@@ -64,6 +65,56 @@ impl Trace {
             300 => assert!(c.reload("{}", now).is_err()),
             380 => submit(c, now, Unknown),
             _ => (),
+        }
+    }
+    // Reproduce the same trajectory through the production evdev shortcut path.
+    pub fn hotkeys(
+        &mut self,
+        e: &mut mapping_engine::Engine,
+        ms: u64,
+        now: u64,
+        out: &mut impl input_types::Sink,
+    ) {
+        use input_types::{Event, Input};
+        let t = ms % 400;
+        if t % 20 != 0 {
+            return;
+        }
+        let mut edge = |k, down| {
+            e.device_event(
+                Event {
+                    device: 2,
+                    input: Input::Key(k, down),
+                },
+                (1, 1),
+                now,
+                out,
+            )
+        };
+        match t {
+            0..=200 => {
+                let k = match t % 80 {
+                    0 => 87,
+                    20 => 66,
+                    40 => 65,
+                    _ => 88,
+                };
+                edge(k, true);
+                edge(k, false);
+                self.selections += 1;
+            }
+            220 => edge(273, true),
+            240 => {
+                edge(273, false);
+                edge(67, true);
+                edge(67, false)
+            }
+            260 => {
+                assert!(e.select_weapon("b", now));
+                self.selections += 1;
+            }
+            360 => assert!(e.select_weapon("", now)),
+            _ => {}
         }
     }
     // Independent piecewise reference trajectory. Never read engine gains or

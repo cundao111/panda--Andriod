@@ -321,6 +321,7 @@ name = "weapon-runtime"
 version = "0.3.1"
 dependencies = [
  "config-schema",
+ "input-types",
  "serde_json",
  "triple_buffer",
 ]

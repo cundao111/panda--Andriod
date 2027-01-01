@@ -66,8 +66,9 @@ fn session(
     out: &mut Writer<'_, impl Output>,
     engine: &mut Option<Engine>,
 ) -> io::Result<bool> {
-    stream.set_read_timeout(Some(Duration::from_millis(600)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(600)))?;
+    // Only one reply can be outstanding. A dead peer cannot stall touch dispatch.
+    stream.set_nonblocking(true)?;
+    let mut reader = ipc::FrameReader::default();
     let start = Instant::now();
     let clock = || start.elapsed().as_micros() as u64;
     let mut last = 0;
@@ -123,7 +124,9 @@ fn session(
         if !ready {
             continue;
         }
-        let req = ipc::read(&mut stream)?;
+        let Some(req) = reader.receive(&mut stream)? else {
+            continue;
+        };
         if req.seq <= seq {
             return Err(io::ErrorKind::InvalidInput.into());
         }

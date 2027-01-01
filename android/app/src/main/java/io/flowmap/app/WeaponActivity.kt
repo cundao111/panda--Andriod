@@ -202,7 +202,16 @@ class WeaponActivity : Activity() {
                     }
                 })
             }
-            box.row(readout,btn("−"){bar.progress-=1},btn("＋"){bar.progress+=1})
+            val controls=LinearLayout(this).apply {
+                gravity=Gravity.CENTER_VERTICAL
+                addView(readout,LinearLayout.LayoutParams(0,-2,1f))
+                for(delta in listOf(-1,1)) {
+                    val adjust=btn(if(delta<0)"−" else "＋"){bar.progress+=delta}
+                    adjust.contentDescription=title+if(delta<0)"减少 0.01" else "增加 0.01"
+                    addView(adjust,LinearLayout.LayoutParams(dp(48),dp(44)).apply{marginStart=dp(6)})
+                }
+            }
+            box.item(controls)
             box.item(bar)
         }
         box.item(btn("全部恢复 1.00×"){w.put("sensitivity",Weapons.unit());draw()})

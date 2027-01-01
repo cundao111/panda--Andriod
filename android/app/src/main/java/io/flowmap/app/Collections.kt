@@ -44,6 +44,39 @@ internal fun Store.snapshot(pkg:String):JSONObject {
     return result
 }
 
+internal fun uniqueTitle(wanted:String,names:Set<String>):String{
+    if(wanted !in names)return wanted
+    val prefix=wanted.take(24).dropLastWhile{it.isHighSurrogate()}
+    var suffix=1
+    while("$prefix ($suffix)" in names)suffix++
+    return "$prefix ($suffix)"
+}
+
+// One-game uploads replace only that package. A complete backup is an explicit snapshot.
+internal fun mergeForUpload(local:JSONObject,remote:JSONObject?,only:String):JSONObject{
+    if(remote==null || only.isEmpty())return local
+    val groups=local.getJSONArray("packages")
+    require(groups.length()==1 && groups.getJSONObject(0).getString("package")==only)
+    val output=JSONArray().put(groups.getJSONObject(0))
+    val others=remote.getJSONArray("packages")
+    for(i in 0 until others.length()){
+        val item=others.getJSONObject(i)
+        if(item.getString("package")!=only)output.put(item)
+    }
+    val result=JSONObject().put("format",FORMAT).put("packages",output)
+    require(result.toString().toByteArray().size<=COLLECTION_LIMIT){"合并后超过备份大小限制"}
+    return result
+}
+
+internal fun writeCondition(exists:Boolean,tag:String?):Pair<String,String>{
+    if(!exists)return "If-None-Match" to "*"
+    require(tag!=null && tag.length>=2 && tag.startsWith('"') && tag.endsWith('"') &&
+        tag.substring(1,tag.lastIndex).all{it.code>=33 && it!='"' && it.code!=127}){
+        "服务器未提供强 ETag，无法安全覆盖。请使用新目录或系统网盘。"
+    }
+    return "If-Match" to tag
+}
+
 internal data class CopyPlan(val packages:List<Group>){
     data class Mode(val name:String,val data:String,val count:Int)
     data class Group(val pkg:String,val active:Int,val modes:List<Mode>)
@@ -62,9 +95,7 @@ internal data class CopyPlan(val packages:List<Group>){
             val names=ids.map{store.name(pkg,it)}.toMutableSet()
             var next=ids.maxOrNull()?:0
             for((i,mode) in group.modes.withIndex()){
-                var title=mode.name
-                var serial=1
-                while(title in names)title=mode.name.take(24)+" ("+(serial++)+")"
+                val title=uniqueTitle(mode.name,names)
                 names.add(title)
                 val id=++next
                 ids.add(id)
@@ -77,7 +108,7 @@ internal data class CopyPlan(val packages:List<Group>){
         check(edit.putStringSet("games",games).commit()){"写入失败，请检查本机存储空间"}
     }
     companion object{
-        fun checkFile(data:JSONObject,only:String):CopyPlan{
+        fun checkFile(data:JSONObject,only:String,validator:(String)->String?={Bridge.validate(it)}):CopyPlan{
             require(data.optString("format")==FORMAT){"不支持的备份版本"}
             val seen=mutableSetOf<String>()
             val groups=data.getJSONArray("packages")
@@ -101,7 +132,7 @@ internal data class CopyPlan(val packages:List<Group>){
                     val profile=item.getJSONObject("profile")
                     require(profile.getString("package")==pkg){"包名不一致"}
                     val raw=profile.toString()
-                    val issue=requireNotNull(Bridge.validate(raw))
+                    val issue=requireNotNull(validator(raw))
                     require(issue.isEmpty()){"$name · $issue"}
                     Mode(name,raw,profile.getJSONArray("bindings").length())
                 }
@@ -164,12 +195,46 @@ internal fun Activity.openLayoutText(text:String,target:String,after:()->Unit,si
     val width=dimension("width","宽",2400)
     val height=dimension("height","高",1080)
     box.row(width,height)
+    // A numeric action ID alone does not identify the semantics of a legacy control.
+    val categories=linkedMapOf<String,MutableList<JSONObject>>()
+    val modes=data.optJSONArray("modeList")?:JSONArray().put(data)
+    require(modes.length() in 1..64){"模式数量超出范围"}
+    for(i in 0 until modes.length()){
+        val list=modes.getJSONObject(i).optJSONArray("keyList")?:continue
+        require(list.length()<=128){"每套最多 128 个绑定"}
+        for(j in 0 until list.length()){
+            val b=list.getJSONObject(j)
+            if((b.optJSONArray("path")?.length()?:0)>0 || (b.optJSONArray("commands")?.length()?:0)>0)continue
+            val id=b.optString("type").toIntOrNull()?:continue
+            categories.getOrPut(id.toString()){mutableListOf()}.add(b)
+        }
+    }
+    val choices=linkedMapOf("" to "自动判断并提示","hold" to "按住","tap" to "点按","repeat" to "连点",
+        "compass" to "WASD 轮盘","sight" to "鼠标视角","fire" to "开火","order" to "顺序点击",
+        "freelook" to "自由观察","cursor" to "临时光标","joystickleft" to "左摇杆","joystickright" to "右摇杆",
+        "cast" to "施法（含取消位置）","bag" to "背包 / 地图","offcar" to "下车","mousemove" to "右键移动")
+    val assign=mutableListOf<()->Unit>()
+    if(categories.isNotEmpty())box.item(label("如已知原动作，可按编号指定类型。宏和路径会优先自动转换。",13,sea))
+    for((id,items)in categories.entries.take(32)){
+        val sample=items.take(4).joinToString("、"){it.optString("keyName").ifBlank{it.optString("keyCode")}.take(12)}
+        box.item(label("编号 $id · ${items.size} 项  $sample",13))
+        val choose=Spinner(this).apply{adapter=ArrayAdapter(this@openLayoutText,android.R.layout.simple_spinner_dropdown_item,choices.values.toList())}
+        box.item(choose)
+        val originals=items.map{it.opt("specialClass")}
+        assign.add{
+            val kind=choices.keys.elementAt(choose.selectedItemPosition)
+            for((j,b)in items.withIndex()){
+                if(kind.isNotEmpty())b.put("specialClass",kind) else b.put("specialClass",originals[j])
+            }
+        }
+    }
     val dialog=AlertDialog.Builder(this).setTitle("导入原版配置").setView(ScrollView(this).apply{addView(box)})
         .setNegativeButton("取消",null).setPositiveButton("转换预览",null).show()
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
         runCatching{
             val w=width.text.toString().toInt();val h=height.text.toString().toInt()
             require(w in 2..16384 && h in 2..16384){"请核对宽度和高度"}
+            for(update in assign)update()
             val json=data.put("width",w).put("height",h).toString()
             val result=JSONObject(requireNotNull(Bridge.convertLegacy(json,pkg,if(scan.isChecked)1 else 0,w,h)))
             require(!result.has("error")){result.optString("error")}

@@ -36,7 +36,16 @@ else
   variant=debug
   task=assembleDebug
 fi
-gradle --no-daemon -p android ":app:$task" --stacktrace
+gradle --no-daemon -p android :app:testReleaseUnitTest ":app:$task" --stacktrace
+python3 - <<'TESTS'
+from xml.etree import ElementTree
+from pathlib import Path
+reports = Path('android/app/build/test-results/testReleaseUnitTest').glob('TEST-*.xml')
+suites = [ElementTree.parse(p).getroot() for p in reports]
+count = sum(int(s.get('tests'))-int(s.get('skipped')) for s in suites)
+assert count >= 5
+print('Android JVM tests passed:', count)
+TESTS
 apk="dist/FlowMap-$variant.apk"
 if [[ "$variant" == release ]]; then
   apk=dist/FlowMap-unsigned.apk

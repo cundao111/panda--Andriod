@@ -52,12 +52,8 @@ private class Vault(folder:String,account:String,pass:String){
     fun upload(data:ByteArray,previous:Remote?){
         val c=connection()
         try{
-            if(previous==null)c.setRequestProperty("If-None-Match","*")
-            else {
-                val tag=previous.etag
-                require(tag!=null && tag.startsWith('"') && tag.endsWith('"') && !tag.contains('\n') && !tag.contains('\r')){"服务器未提供强 ETag，无法安全覆盖。请使用新目录或系统网盘。"}
-                c.setRequestProperty("If-Match",tag)
-            }
+            val (name,value)=writeCondition(previous!=null,previous?.etag)
+            c.setRequestProperty(name,value)
             c.requestMethod="PUT"
             c.doOutput=true
             c.setRequestProperty("Content-Type","application/json; charset=utf-8")
@@ -161,11 +157,14 @@ class CloudActivity:Activity(){
                     val local=store.snapshot(target)
                     val summary=CopyPlan.checkFile(local,target).describe()
                     val prior=old?.let{CopyPlan.checkFile(it.content,"").describe()}?:"尚无备份"
+                    val merged=mergeForUpload(local,old?.content,target)
+                    CopyPlan.checkFile(merged,"")
+                    val scope=if(target.isEmpty())"将替换整个云端文件" else "仅更新当前游戏，保留云端其他游戏"
                     info.text="等待确认"
                     AlertDialog.Builder(this).setTitle("将本机布局备份到云端？")
-                        .setMessage("位置  $address\n\n本机\n$summary\n\n将替换整个云端文件\n$prior\n\n若要保留其他备份，请使用不同目录。")
+                        .setMessage("位置  $address\n\n本机\n$summary\n\n$scope\n$prior\n\n若要保留其他备份，请使用不同目录。")
                         .setNegativeButton("取消",null).setPositiveButton("确认上传"){_,_->
-                            transfer("上传并复核…",{vault.upload(local.toString().toByteArray(),old)}){info.text="上传完成，已重新读取并核对"}
+                            transfer("上传并复核…",{vault.upload(merged.toString().toByteArray(),old)}){info.text="上传完成，已重新读取并核对"}
                         }.show()
                 }
             }

@@ -301,7 +301,7 @@ impl Source {
         let path = list(&b["path"]);
         let cmds = list(&b["commands"]);
         let mut kind = norm(&b["specialClass"]);
-        if kind.is_empty() {
+        if kind.is_empty() && num(&b["type"]).is_none() {
             kind = norm(&b["type"])
         }
         if let Some((_, suffix)) = kind.rsplit_once('.') {
@@ -311,6 +311,12 @@ impl Source {
             17
         } else if kind == "fire" && num(&b["keyCode"]).unwrap_or(0) == 0 {
             272
+        } else if kind.starts_with("joystick") && num(&b["keyCode"]).unwrap_or(0) == 0 {
+            if kind == "joystickright" {
+                318
+            } else {
+                317
+            }
         } else if let Some(v) = b["keyName"].as_str().and_then(named) {
             v
         } else if !b["scanCode"].is_null() {
@@ -631,7 +637,7 @@ mod tests {
     use super::*;
     fn single(keys: &str) -> R<V> {
         convert(
-            &format!(r#"{{"keyList":[{keys}]}}"#),
+            &format!(r#"{{"pkgName":"game.test","keyList":[{keys}]}}"#),
             "game.test",
             false,
             2000,
@@ -678,6 +684,15 @@ mod tests {
         ] {
             assert!(convert(s, "game.test", false, 2000, 1000).is_err());
         }
+    }
+    #[test]
+    fn numeric_type_requires_review_or_assignment() {
+        let j=single(r#"{"type":93,"keyCode":62,"keyPosList":[{"x":0.2,"y":0.6}]},{"type":95,"specialClass":"compass","keyCode":0,"keyPosList":[{"x":0.1,"y":0.7}]}"#).unwrap();
+        assert_eq!(j["warnings"], 1);
+        assert_eq!(
+            j["packages"][0]["layouts"][0]["profile"]["bindings"][1]["action"]["type"],
+            "pad"
+        );
     }
     #[test]
     fn android_or_linux_code_and_reserved_f10() {

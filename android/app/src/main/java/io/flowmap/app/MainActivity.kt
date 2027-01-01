@@ -79,6 +79,7 @@ class MainActivity : Activity() {
         }
         body.row(btn("手柄校准"){startActivity(Intent(this,CalibrationActivity::class.java))},
             btn("光标管理"){startActivity(Intent(this,CursorActivity::class.java))})
+        body.item(btn("云端配置 · 备份与恢复"){startActivity(Intent(this,CloudActivity::class.java))})
         body.item(label("FlowMap    0.3.0    ·    Android 7+",12,muted))
         Channel.show()
         if (store.prefs.getBoolean("rootAuto", false) && Channel.status == null) {
@@ -174,7 +175,7 @@ class MainActivity : Activity() {
     }
     private fun manage(pkg: String) {
         editing = pkg
-        val entries = mutableListOf("选择布局", "编辑 JSON", "导入并替换", "导出当前布局", "恢复上次保存", "恢复默认键位","新建布局","复制布局","重命名","删除当前布局","从剪贴板导入","分享配置")
+        val entries = mutableListOf("选择布局", "编辑 JSON", "导入 JSON / 原版配置", "导出当前布局", "恢复上次保存", "恢复默认键位","新建布局","复制布局","重命名","删除当前布局","从剪贴板导入","分享配置","此游戏云端配置")
         if (pkg != packageName) entries.add("从列表移除")
         AlertDialog.Builder(this).setTitle(store.name(pkg)+"    ·    共 ${store.slots(pkg).size} 套")
             .setItems(entries.toTypedArray()) { _, i ->
@@ -205,12 +206,13 @@ class MainActivity : Activity() {
                             .setNegativeButton("取消",null).show()
                         10 -> {
                             val text=getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
-                            require(!text.isNullOrBlank() && text.length<=262144){"剪贴板中没有可用的配置"}
-                            editJson(pkg,text)
+                            require(!text.isNullOrBlank() && text.length<=COLLECTION_LIMIT){"剪贴板中没有可用的配置"}
+                            openLayoutText(text,pkg,::games){editJson(pkg,it)}
                         }
                         11 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_TEXT,store.read(pkg).toString()),"分享布局"))
-                        12 -> { store.games = store.games - pkg; games() }
+                        12 -> startActivity(Intent(this,CloudActivity::class.java).putExtra("target",pkg))
+                        13 -> { store.games = store.games - pkg; games() }
                     }
                 }.onFailure { toast(it.message ?: "操作失败") }
             }.show()
@@ -251,18 +253,8 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         runCatching {
             if (request == 10) {
-                val text = requireNotNull(contentResolver.openInputStream(uri)).bufferedReader().use { reader ->
-                    val buf = CharArray(262145)
-                    var used = 0
-                    while (used < buf.size) {
-                        val n = reader.read(buf, used, buf.size-used)
-                        if (n < 0) break
-                        used += n
-                    }
-                    require(used < buf.size) { "文件超过 256 KiB" }
-                    String(buf, 0, used)
-                }
-                editJson(editing, text)
+                val text = requireNotNull(contentResolver.openInputStream(uri)).layoutText()
+                openLayoutText(text,editing,::games){editJson(editing,it)}
             } else if (request == 11) {
                 requireNotNull(contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(store.read(editing).toString(2)) }
                 toast("已导出")

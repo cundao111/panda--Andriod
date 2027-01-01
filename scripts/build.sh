@@ -24,6 +24,7 @@ build_arch() {
   "$bin/llvm-readelf" -Ws "$dest/libmappingd.so" > "target/$target/exports.txt"
   grep -q Java_io_flowmap_app_Bridge_serve "target/$target/exports.txt"
   grep -q Java_io_flowmap_app_Bridge_validate "target/$target/exports.txt"
+  grep -q Java_io_flowmap_app_Bridge_convertLegacy "target/$target/exports.txt"
   echo "Native objects ready for $abi"
 }
 build_arch aarch64-linux-android arm64-v8a

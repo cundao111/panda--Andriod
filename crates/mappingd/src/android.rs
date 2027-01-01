@@ -111,3 +111,26 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_validate(
     env.new_string(message)
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_io_flowmap_app_Bridge_convertLegacy(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw: JString,
+    pkg: JString,
+    scan: jint,
+    width: jint,
+    height: jint,
+) -> jstring {
+    let Ok(data) = env.get_string(&raw).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(target) = env.get_string(&pkg).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let result =
+        config_schema::legacy::convert(&data, &target, scan == 1, width as u32, height as u32)
+            .unwrap_or_else(|e| serde_json::json!({"error":e}));
+    env.new_string(result.to_string())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}

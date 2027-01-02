@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 //! Local, allocation-free matching on borrowed ROIs. Decode and rebuild the
 //! bank on a background thread; the input engine has no dependency on vision.
+mod builtin;
+mod catalog;
+mod features;
 mod frame;
+pub use builtin::catalog;
+use builtin::Builtin;
 mod matcher;
 use config_schema::weapon::{HudLayout, Vision, WeaponConfig};
 pub use frame::{Frame, Image, HEIGHT, WIDTH};
@@ -15,6 +20,7 @@ pub trait WeaponRecognizer: Send + Sync {
 }
 pub struct Recognizer {
     settings: Vision,
+    builtin: Option<Builtin>,
     icons: Bank,
     aligned: Bank,
     slots: Bank,
@@ -32,6 +38,11 @@ impl Recognizer {
     pub fn new(settings: Vision) -> Result<Self, String> {
         settings.validate()?;
         Ok(Self {
+            builtin: if settings.builtin {
+                Builtin::new(|_| true)
+            } else {
+                None
+            },
             settings,
             icons: Bank::default(),
             aligned: Bank::default(),
@@ -103,6 +114,10 @@ impl Recognizer {
         let cfg = WeaponConfig::parse(json, package)?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let mut bank = Self::new(cfg.vision.clone())?;
+        if cfg.vision.builtin {
+            bank.builtin = Builtin::new(|id| cfg.weapons.iter().any(|w| w.enabled && w.id == id));
+        }
+        let mut have_weapon = bank.builtin.is_some();
         let mut load = |label: Label, paths: &[String]| -> Result<(), String> {
             for name in paths {
                 let path = root
@@ -118,13 +133,12 @@ impl Recognizer {
             }
             Ok(())
         };
-        let mut have_weapon = false;
         for w in cfg.weapons.into_iter().filter(|w| w.enabled) {
             have_weapon |= !w.templates.is_empty();
             load(Label::Weapon(w.id), &w.templates)?;
         }
         if !have_weapon {
-            return Err("没有启用且已关联 PNG 模板的枪械".into());
+            return Err("没有已启用的内置型号或自定义 PNG 模板".into());
         }
         let s = cfg.vision.states;
         for (label, paths) in [
@@ -196,6 +210,28 @@ impl Recognizer {
 }
 impl WeaponRecognizer for Recognizer {
     fn recognize(&self, icon: Frame<'_>) -> Decision<'_> {
+        let Some(bank) = &self.builtin else {
+            return self.custom(icon);
+        };
+        let builtin = bank.classify(icon, &self.settings);
+        if self.icons.is_empty() {
+            return builtin;
+        }
+        let custom = self.custom(icon);
+        // Explicit negative templates and ambiguity veto fallback. No cross-bank
+        // score comparison: overlap and descriptor distances have different units.
+        match (custom.label, builtin.label) {
+            (Some(Label::Empty | Label::Throwable), _) => custom,
+            (Some(a), Some(b)) if a != b => Decision::reject(Reject::Ambiguous),
+            (Some(_), _) if builtin.rejection == Some(Reject::Disabled) => builtin,
+            (Some(_), _) => custom,
+            _ if custom.rejection == Some(Reject::Ambiguous) => custom,
+            _ => builtin,
+        }
+    }
+}
+impl Recognizer {
+    fn custom(&self, icon: Frame<'_>) -> Decision<'_> {
         if self.settings.align_icons {
             let d = self.aligned.classify(icon, &self.settings, true);
             // Retry only a near miss, never override ambiguous or invalid input.

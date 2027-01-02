@@ -84,7 +84,19 @@ impl<'a> Frame<'a> {
     /// Resample only the requested ROI, preserving aspect ratio. Letterbox
     /// pixels are excluded from contrast statistics. No intermediate full frame.
     pub(crate) fn normalize(self, out: &mut [u8; WIDTH * HEIGHT]) -> Option<(u8, u8)> {
-        let scale = (WIDTH as f32 / self.width as f32).min(HEIGHT as f32 / self.height as f32);
+        self.normalize_at(out, WIDTH)
+    }
+
+    pub(crate) fn normalize_at(
+        self,
+        out: &mut [u8; WIDTH * HEIGHT],
+        width: usize,
+    ) -> Option<(u8, u8)> {
+        if width > WIDTH {
+            return None;
+        }
+        let height = width * HEIGHT / WIDTH;
+        let scale = (width as f32 / self.width as f32).min(height as f32 / self.height as f32);
         let w = ((self.width as f32 * scale).round() as usize).min(WIDTH);
         let h = ((self.height as f32 * scale).round() as usize).min(HEIGHT);
         if self.width < 8 || self.height < 8 || w < 8 || h < 8 {

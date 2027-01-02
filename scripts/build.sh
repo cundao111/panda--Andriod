@@ -25,7 +25,7 @@ build_arch() {
   grep -q Java_io_flowmap_app_Bridge_serve "target/$target/exports.txt"
   grep -q Java_io_flowmap_app_Bridge_validate "target/$target/exports.txt"
   grep -q Java_io_flowmap_app_Bridge_validateWeapons "target/$target/exports.txt"
-  for method in prepareHud readHud probeHud clearHud; do grep -q "Java_io_flowmap_app_Bridge_$method" "target/$target/exports.txt"; done
+  for method in builtinWeapons prepareHud readHud probeHud clearHud; do grep -q "Java_io_flowmap_app_Bridge_$method" "target/$target/exports.txt"; done
   grep -q Java_io_flowmap_app_Bridge_convertLegacy "target/$target/exports.txt"
   echo "Native objects ready for $abi"
 }
@@ -57,7 +57,7 @@ else
   "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
 fi
 # Check the built manifest before the unsigned artifact can reach the signing job.
-python3 scripts/verify_apk.py "$apk" "${FLOWMAP_VERSION_CODE:-3}" 0.4.0 "$variant"
+python3 scripts/verify_apk.py "$apk" "${FLOWMAP_VERSION_CODE:-3}" 0.5.0-beta1 "$variant"
 python3 - "$apk" <<'PY'
 import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:

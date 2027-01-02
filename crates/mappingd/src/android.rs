@@ -158,6 +158,19 @@ pub extern "system" fn Java_io_flowmap_app_Bridge_validateWeapons(
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+// Build the selection list only when opening the editor, never per frame.
+#[no_mangle]
+pub extern "system" fn Java_io_flowmap_app_Bridge_builtinWeapons(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let entries: Vec<_> = weapon_vision::catalog().collect();
+    serde_json::to_string(&entries)
+        .ok()
+        .and_then(|json| env.new_string(json).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
 // Every capture owns one HandlerThread. This avoids global native pointer handles
 // and confines template decoding, image access and disposal to that thread.
 use config_schema::weapon::{HudLayout, WeaponConfig};

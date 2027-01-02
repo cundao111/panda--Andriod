@@ -288,3 +288,76 @@ fn calibrated_gold_rejects_ambiguous_and_unlit_slots_and_handles_padding() {
         }
     }
 }
+
+#[test]
+fn builtin_opt_in_package_scope_and_empty_personal_bank() {
+    let mut cfg: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/weapons/profiles.json")).unwrap();
+    let package = "com.tencent.tmgp.pubgmhd";
+    let load =
+        |c: &serde_json::Value, p| Recognizer::load(&c.to_string(), p, std::path::Path::new("."));
+    assert!(load(&cfg, package).is_err());
+    cfg["vision"] = serde_json::json!({"builtin":true});
+    let mut r = load(&cfg, package).unwrap();
+    assert_eq!(r.template_count(), 0);
+    // No icon class may be used as a substitute for an active-slot marker.
+    assert!(r.check_calibration().is_err());
+    let mut other = cfg.clone();
+    other["package"] = "app.other".into();
+    assert!(load(&other, "app.other").is_err());
+    for item in cfg["weapons"].as_array_mut().unwrap() {
+        item["enabled"] = false.into();
+    }
+    assert!(r
+        .reload(&cfg.to_string(), package, std::path::Path::new("."))
+        .is_err());
+    assert_eq!(
+        r.recognize(frame(&[0; HEIGHT * WIDTH])).rejection,
+        Some(Reject::InsufficientDetail)
+    );
+}
+
+#[test]
+fn builtin_rejects_noise_flat_fields_and_broken_components() {
+    let r = Recognizer::new(config_schema::weapon::Vision {
+        builtin: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut state = 83495231u32;
+    for n in 0..180 {
+        let mut data = [0; HEIGHT * WIDTH];
+        for (i, v) in data.iter_mut().enumerate() {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let x = i % WIDTH;
+            let y = i / WIDTH;
+            *v = match n % 6 {
+                0 => (state >> 24) as u8,
+                1 => 100 + (state % 28) as u8,
+                2 => {
+                    if x % 4 == 0 && y % 3 == 0 {
+                        210
+                    } else {
+                        20
+                    }
+                }
+                3 => {
+                    if x > 18 && x < 100 && (14..26).contains(&y) {
+                        220
+                    } else {
+                        30
+                    }
+                }
+                4 => {
+                    if (x as i32 - 60).pow(2) + (y as i32 - 24).pow(2) < 320 {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                _ => n as u8,
+            }
+        }
+        assert!(r.recognize(frame(&data)).label.is_none());
+    }
+}

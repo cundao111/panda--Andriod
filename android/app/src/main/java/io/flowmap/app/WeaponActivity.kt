@@ -22,6 +22,22 @@ class WeaponActivity : Activity() {
     private var slot = 0
     private var edit: JSONObject? = null
     private var dirty = false
+    private val catalog by lazy { Weapons.catalog(requireNotNull(Bridge.builtinWeapons())) }
+    private fun choosePreset(){
+        val available=catalog.filterKeys { id -> rows.none{it.getString("id")==id} }
+        if(available.isEmpty()){toast("已添加全部内置型号");return}
+        val choices=available.entries.toList()
+        val picked=BooleanArray(choices.size)
+        AlertDialog.Builder(this).setTitle("添加内置型号 · 使用默认倍率")
+            .setMultiChoiceItems(choices.map{it.value}.toTypedArray(),picked){_,i,value->picked[i]=value}
+            .setNegativeButton("取消",null)
+            .setPositiveButton("添加并启用特征库"){_,_->
+                val chosen=choices.filterIndexed{i,_->picked[i]}.associate{it.key to it.value}
+                val count=Weapons.addPresets(config,chosen)
+                if(count>0){dirty=true;draw()}
+                toast("添加 $count 把，跳过 ${chosen.size-count} 把同名或超出上限的配置")
+            }.show()
+    }
     private val rows get() = Weapons.list(config)
     private fun card(): LinearLayout = stack().apply {
         setPadding(dp(16),dp(12),dp(16),dp(16))
@@ -115,7 +131,16 @@ class WeaponActivity : Activity() {
         }
         if(pkg!=packageName) card().apply {
             item(label("自动识别",18,ink,true))
-            item(label("先保存当前配置，再用游戏截图框选武器栏、录入模板。每次启动由系统询问屏幕共享权限。",13,muted))
+            if(pkg==Weapons.PEACE) {
+                item(Switch(this@WeaponActivity).apply {
+                    text="内置枪械特征库 · 实验性"
+                    isChecked=config.optJSONObject("vision")?.optBoolean("builtin")==true
+                    setOnCheckedChangeListener { _,value-> Weapons.enableBuiltin(config,value); dirty=true; draw() }
+                })
+                item(label("内置 ${catalog.size} 个候选型号，部分仅有跨版本参考。先添加常用型号并启用灵敏度，再框选双槽并录入两种高亮。已匹配内置型号可省去枪形录入，建议先试识别。",13,muted))
+                item(btn("从内置库选择型号"){choosePreset()})
+            } else item(label("请先框选武器栏并录入枪形与高亮模板。",13,muted))
+            item(label("每次启动识别由系统询问屏幕共享权限。",13,muted))
             item(btn("保存并校准武器栏",true){
                 if(save(false)) startActivityForResult(Intent(this@WeaponActivity,HudActivity::class.java)
                     .putExtra("target",pkg),44)
@@ -127,6 +152,10 @@ class WeaponActivity : Activity() {
             val enabled=w.optBoolean("enabled")
             val tile=card()
             tile.item(label(w.getString("name")+"    ·    "+if(enabled)Weapons.keyName(w.optInt("manual_key")) else "已停用",17,if(enabled)ink else muted,true),0)
+            if(pkg==Weapons.PEACE && config.optJSONObject("vision")?.optBoolean("builtin")==true) {
+                val model=catalog[w.getString("id")]
+                tile.item(label(if(model==null)"自定义模板" else "内置型号 · $model",13,muted),0)
+            }
             tile.item(label("X ${factor(s,"x")}    Y ${factor(s,"y")}    压枪 ${factor(s,"recoil_multiplier")}\n不开镜 ${factor(s,"hip_multiplier")}    开镜 ${factor(s,"ads_multiplier")}",14,muted),0)
             tile.row(btn("调节"){edit=JSONObject(w.toString());draw()},btn(if(enabled)"停用" else "启用"){
                 w.put("enabled",!enabled); Weapons.clearInvalidInitial(config); dirty=true;draw()

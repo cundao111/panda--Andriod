@@ -113,7 +113,8 @@ class HudActivity:Activity(){
         body.item(summary)
         body.item(label("② 分别在一号位、二号位高亮的截图中，录入对应标记。两个标记共用同一个选中区域。",14))
         body.row(btn("录入一号高亮"){record(states,"primary","active_marker")},btn("录入二号高亮"){record(states,"secondary","active_marker")})
-        body.item(label("③ 选定图标所在的槽位并指定枪名。可用不同画质的截图追加模板。试识别时请换一张截图验证。",14))
+        body.item(label(if(vision.optBoolean("builtin")) "③ 已开启内置库。内置型号可跳过枪形录入，直接试识别。自定义型号仍需录入图标。"
+            else "③ 选定图标所在的槽位并指定枪名。可用不同画质的截图追加模板。试识别时请换一张截图验证。",14))
         body.row(btn("录入一号图标"){choose("primary")},btn("录入二号图标"){choose("secondary")})
         samples=label("",14,muted)
         body.item(samples)
@@ -152,6 +153,7 @@ class HudActivity:Activity(){
         true
     }.getOrElse{toast(it.message ?: "保存失败");false}
 
+    private val presets by lazy { Weapons.catalog(requireNotNull(Bridge.builtinWeapons())) }
     private fun refresh(){
         if(!::samples.isInitialized)return
         box.invalidate()
@@ -160,7 +162,10 @@ class HudActivity:Activity(){
         samples.text=buildString {
             append(labels.entries.joinToString("  "){it.value+if(hud.has(it.key))" ✓" else " —"})
             append("\n高亮模板  ① "+(states.optJSONArray("primary")?.length() ?: 0)+"    ② "+(states.optJSONArray("secondary")?.length() ?: 0))
-            for(w in guns()) append("\n"+w.getString("name")+"    "+(w.optJSONArray("templates")?.length() ?: 0)+" 张")
+            for(w in guns()){
+                val model=if(cfg.optJSONObject("vision")?.optBoolean("builtin")==true)presets[w.getString("id")] else null
+                append("\n"+w.getString("name")+(if(model!=null)" · 内置 $model" else "")+" · 自定义 "+(w.optJSONArray("templates")?.length() ?: 0)+" 张")
+            }
         }
         if(bmp!=null)message("当前 · ${labels[region]}    ${bmp.width} × ${bmp.height}")
     }

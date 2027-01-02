@@ -18,7 +18,11 @@ fn main() -> Result<(), String> {
     let package = raw["package"].as_str().ok_or("missing package")?;
     let cfg = WeaponConfig::parse(&json, package)?;
     let r = Recognizer::load(&json, package, Path::new(&args[3]))?;
-    println!("loaded {} templates", r.template_count());
+    println!(
+        "loaded {} custom templates, builtin={}",
+        r.template_count(),
+        cfg.vision.builtin
+    );
     if args[1] == "eval" {
         if args.len() != 5 {
             return Err("expected one evaluation manifest".into());
@@ -68,10 +72,13 @@ fn evaluate(r: &Recognizer, cfg: &WeaponConfig, manifest: &Path) -> Result<(), S
         let expected = match row.get("expected") {
             Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(s))
-                if cfg
-                    .weapons
-                    .iter()
-                    .any(|w| w.enabled && w.id == *s && !w.templates.is_empty()) =>
+                if cfg.weapons.iter().any(|w| {
+                    w.enabled
+                        && w.id == *s
+                        && (!w.templates.is_empty()
+                            || cfg.vision.builtin
+                                && weapon_vision::catalog().any(|(id, _)| id == w.id))
+                }) =>
             {
                 Some(s.as_str())
             }

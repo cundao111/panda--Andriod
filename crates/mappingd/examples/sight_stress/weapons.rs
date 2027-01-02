@@ -216,7 +216,12 @@ impl Flood {
         let time = clock.clone();
         let gate = Arc::new(Barrier::new(2));
         let ready = gate.clone();
-        let mut recognizer = Recognizer::new(Default::default()).unwrap();
+        let builtin = std::env::args().any(|arg| arg == "--builtin");
+        let mut recognizer = Recognizer::new(config_schema::weapon::Vision {
+            builtin,
+            ..Default::default()
+        })
+        .unwrap();
         let mut samples = Vec::new();
         for (id, left) in [("a", 12), ("b", 72)] {
             let mut icon = [18u8; WIDTH * HEIGHT];

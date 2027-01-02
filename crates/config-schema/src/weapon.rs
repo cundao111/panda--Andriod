@@ -143,6 +143,7 @@ pub struct StateTemplates {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Vision {
+    pub builtin: bool,
     pub align_icons: bool,
     pub gold_strip: bool,
     pub min_score: f32,
@@ -152,6 +153,7 @@ pub struct Vision {
 impl Default for Vision {
     fn default() -> Self {
         Self {
+            builtin: false,
             align_icons: false,
             gold_strip: false,
             min_score: 0.84,
@@ -204,6 +206,9 @@ impl WeaponConfig {
             return Err("枪械配置版本或应用包名不匹配".into());
         }
         cfg.vision.validate()?;
+        if cfg.vision.builtin && package != "com.tencent.tmgp.pubgmhd" {
+            return Err("内置特征库仅适用于和平精英".into());
+        }
         let r = cfg.recognition;
         if !(1..=2000).contains(&r.trigger_delay_ms)
             || !(100..=30000).contains(&r.poll_interval_ms)

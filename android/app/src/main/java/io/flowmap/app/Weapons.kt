@@ -6,6 +6,37 @@ import java.util.Locale
 
 /** No Android APIs here so the editor's persisted data can be tested on the JVM. */
 object Weapons {
+    const val PEACE = "com.tencent.tmgp.pubgmhd"
+    fun catalog(json:String):Map<String,String> {
+        val items=JSONArray(json)
+        return (0 until items.length()).associate { i ->
+            val item=items.getJSONArray(i)
+            item.getString(0) to item.getString(1)
+        }
+    }
+    fun enableBuiltin(data:JSONObject,enable:Boolean) {
+        require(data.getString("package")==PEACE)
+        val vision=data.optJSONObject("vision") ?: JSONObject().also { data.put("vision",it) }
+        vision.put("builtin",enable)
+    }
+    fun addPresets(data:JSONObject,items:Map<String,String>):Int {
+        require(data.getString("package")==PEACE)
+        val existing=list(data)
+        val ids=existing.map { it.getString("id") }.toMutableSet()
+        val names=existing.map { it.getString("name").trim().lowercase(Locale.ROOT) }.toMutableSet()
+        val array=data.getJSONArray("weapons")
+        var count=0
+        for((id,name) in items) {
+            if(array.length()>=128)break
+            if(id in ids || name.lowercase(Locale.ROOT) in names)continue
+            array.put(entry(id,name))
+            ids.add(id)
+            names.add(name.lowercase(Locale.ROOT))
+            count++
+        }
+        if(count>0)enableBuiltin(data,true)
+        return count
+    }
     val axes = listOf("x" to "水平 X", "y" to "垂直 Y", "recoil_multiplier" to "压枪",
         "hip_multiplier" to "不开镜", "ads_multiplier" to "开镜")
     fun unit() = JSONObject().apply { axes.forEach { put(it.first, 1.0) } }

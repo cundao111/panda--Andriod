@@ -14,6 +14,7 @@ object Bridge {
     @JvmStatic external fun serve(uid: Int, nativeOutput: Int): Int
     @JvmStatic external fun validate(profile: String): String?
     @JvmStatic external fun validateWeapons(layout:String, weapons:String):String?
+    @JvmStatic external fun builtinWeapons():String?
     @JvmStatic external fun prepareHud(json:String,pkg:String,root:String):String?
     @JvmStatic external fun readHud(image:java.nio.ByteBuffer,width:Int,height:Int,stride:Int):String?
     @JvmStatic external fun probeHud(image:java.nio.ByteBuffer,width:Int,height:Int,stride:Int,expected:String):String?

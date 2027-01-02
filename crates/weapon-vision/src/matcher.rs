@@ -14,6 +14,7 @@ pub enum Label {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reject {
     NoTemplates,
+    Disabled,
     InsufficientDetail,
     LowScore,
     Ambiguous,
@@ -198,6 +199,9 @@ impl Signature {
 #[derive(Default)]
 pub(crate) struct Bank(Vec<(Label, Vec<Signature>)>);
 impl Bank {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     pub fn add(
         &mut self,
         label: Label,

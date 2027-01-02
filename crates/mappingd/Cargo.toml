@@ -14,6 +14,7 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+weapon-vision.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -24,3 +25,5 @@ mapping-engine.workspace = true
 config-schema.workspace = true
 touch-injector.workspace = true
 input-capture.workspace = true
+weapon-runtime.workspace = true
+weapon-vision.workspace = true

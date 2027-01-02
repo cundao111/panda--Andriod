@@ -32,6 +32,9 @@ class OverlayService : Service() {
     private var draft: JSONObject? = null
     private var layer: FrameLayout? = null
     private var ball: TextView? = null
+    private var selector: View? = null
+    private var weaponConfig: JSONObject? = null
+    private var lastWeaponIssue=""
     private var lastState = ""
     private var useMarker = true
     private var opacity = 65
@@ -125,9 +128,15 @@ class OverlayService : Service() {
                 if (!visible) {
                     runCatching { showSession() }.onFailure { toast("悬浮窗初始化失败"); stopSelf(); return }
                 }
+                CaptureService.live?.foreground(pkg,store.slot(pkg),!paused && !typing && draft==null)
                 if (draft == null) {
                     val s = Channel.status
                     shown?.text=telemetry()
+                    val issue=if(weaponConfig!=null && s?.optBoolean("active")==true) {
+                        if(!s.has("session")) "请先关闭旧守护端并重新激活" else s.optString("weapon_issue")
+                    }else ""
+                    if(issue.isNotBlank() && issue!=lastWeaponIssue)toast(issue)
+                    lastWeaponIssue=issue
                     if(s?.optBoolean("active")==true){
                         if(generation!=Channel.generation){generation=Channel.generation;hidePresses=0;cyclePresses=0}
                         val cycles=s.optInt("cycle")
@@ -153,12 +162,20 @@ class OverlayService : Service() {
                     }
                     if (lastState != state) {
                         lastState = state
-                        ball?.text = state
                         render(false)
                     }
+                    val w=s?.optJSONObject("weapon")
+                    if(selector!=null && (w==null || s?.optBoolean("enabled")!=true)){
+                        remove(selector);selector=null
+                    }
+                    val caption=if(w!=null && weaponConfig!=null && (state=="流键" || state=="视角")){
+                        val name=w.optString("name").take(6)
+                        name+"\n"+if(w.optBoolean("ads"))"开镜" else state
+                    }else state
+                    if(ball?.text?.toString()!=caption)ball?.text=caption
                 }
             } else {
-                if (visible) hide()
+                if (visible) { CaptureService.live?.end(); hide() }
                 if (SystemClock.elapsedRealtime() - lastChange > 60000) { stopSelf(); return }
             }
             handler.postDelayed(this, 300)
@@ -192,17 +209,21 @@ class OverlayService : Service() {
         addBall()
     }
     private fun channel() {
+        remove(selector); selector=null
+        CaptureService.live?.foreground(pkg,store.slot(pkg),visible && !paused && !typing && draft==null)
         if (!visible || paused || typing || draft != null) { Channel.load(null); return }
+        weaponConfig=store.weapons(pkg).takeIf { it.optBoolean("enabled") }
         val profile = store.read(pkg).put("width", dimensions.x).put("height", dimensions.y)
         val config=profile.optJSONObject("tuning")?:JSONObject().also{profile.put("tuning",it)}
         val pads=JSONArray()
         for((key,value)in store.prefs.all)if(key.startsWith("controller:")&&value is String&&pads.length()<16)pads.put(JSONObject(value))
         if(pads.length()>0)config.put("calibrations",pads)
-        Channel.load(profile.toString(),showStats && pkg!=packageName)
+        Channel.load(profile.toString(),showStats && pkg!=packageName,weaponConfig?.toString())
     }
     private fun remove(view: View?) { if (view != null) runCatching { wm.removeViewImmediate(view) } }
     private fun hide() {
         visible = false
+        remove(selector);selector=null;weaponConfig=null
         typing = false
         pointer=null;shown=null
         draft = null
@@ -211,10 +232,45 @@ class OverlayService : Service() {
         remove(layer); layer = null
         remove(ball); ball = null
     }
-    override fun onDestroy() { handler.removeCallbacksAndMessages(null); hide(); super.onDestroy() }
+    override fun onDestroy() { CaptureService.live?.end(); handler.removeCallbacksAndMessages(null); hide(); super.onDestroy() }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         hide()
+    }
+    private fun enterEditor(){
+        draft=store.read(pkg)
+        channel()
+        remove(ball);ball=null
+        render(true)
+    }
+    private fun quickSelect(config:JSONObject,pos:WindowManager.LayoutParams){
+        fun close(){remove(selector);selector=null}
+        if(selector!=null){close();return}
+        val box=stack().apply{background=round(Color.WHITE);setPadding(dp(12),dp(8),dp(12),dp(12))}
+        val w=Channel.status?.optJSONObject("weapon")
+        box.row(label("切换配置",16,ink,true),btn("关闭"){close()})
+        fun choose(id:String){Channel.selectWeapon(id);close()}
+        CaptureService.live?.let { service->
+            box.item(label(service.info,13,muted))
+            box.row(btn("恢复自动",true){choose("@auto")},btn("结束采集"){close();service.end()})
+        }
+        box.item(btn("恢复全局",w?.optString("id")==""){choose("")})
+        for(gun in Weapons.list(config).filter{it.optBoolean("enabled")}){
+            val id=gun.getString("id")
+            val key=gun.optInt("manual_key")
+            val title=gun.getString("name")+(if(key==0)"" else "  ·  "+Weapons.keyName(key))
+            box.item(btn(title,id==w?.optString("id")){choose(id)})
+        }
+        box.item(btn("编辑键位"){close();enterEditor()})
+        val menu=ScrollView(this).apply{addView(box);background=round(Color.WHITE)}
+        // This compact window never takes focus and never pauses the mapping session.
+        val p=params(false,true).apply{
+            width=minOf(dp(244),dimensions.x-dp(20))
+            height=minOf(dp(420),dimensions.y-dp(50),dp(34+box.childCount*53))
+            x=if(pos.x+pos.width+width<dimensions.x)pos.x+pos.width else (pos.x-width).coerceAtLeast(0)
+            y=pos.y.coerceIn(0,(dimensions.y-height).coerceAtLeast(0))
+        }
+        runCatching{wm.addView(menu,p);selector=menu}.onFailure{toast("无法显示枪械菜单")}
     }
     private fun addBall() {
         val p = params(false, true)
@@ -222,12 +278,15 @@ class OverlayService : Service() {
         p.y = store.prefs.getInt("y", dp(120)).coerceIn(0, max(0, dimensions.y-p.height))
         val handle = label(lastState.ifBlank { "流键" }, 12, Color.WHITE, true).apply {
             background = round(sea, 28)
+            setPadding(0,0,0,0)
+            maxLines=2
+            ellipsize=android.text.TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
             setOnClickListener {
-                draft = store.read(pkg)
-                channel()
-                remove(ball); ball = null
-                render(true)
+                val config=weaponConfig
+                if(config!=null && !paused && !typing && Channel.status?.optBoolean("enabled")==true
+                    && Channel.status?.optJSONObject("weapon")!=null) quickSelect(config,p)
+                else enterEditor()
             }
             setOnLongClickListener { paused = !paused; channel(); true }
         }

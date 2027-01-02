@@ -143,7 +143,10 @@ class Store(context: Context) {
         val edit=prefs.edit().putString("name:$pkg:$n",name)
         if(!rename){
             edit.putString("ids:$pkg",(ids+n).joinToString(",")).putInt("slot:$pkg",n)
-            if(copy) edit.putString("profile:$pkg:$n",read(pkg).toString())
+            if(copy) {
+                edit.putString("profile:$pkg:$n",read(pkg).toString())
+                edit.putString("weapons:$pkg:$n",prefs.getString("weapons:$pkg:${slot(pkg)}",null))
+            }
         }
         edit.apply()
     }
@@ -151,10 +154,11 @@ class Store(context: Context) {
         val ids=slots(pkg)-slot(pkg)
         require(ids.isNotEmpty()){"至少保留一套布局"}
         prefs.edit().putString("ids:$pkg",ids.joinToString(",")).putInt("slot:$pkg",ids.first())
-            .remove("name:$pkg:${slot(pkg)}").remove(id(pkg)).remove("backup:"+id(pkg)).apply()
+            .remove("name:$pkg:${slot(pkg)}").remove(id(pkg)).remove("backup:"+id(pkg)).remove("weapons:$pkg:${slot(pkg)}").apply()
     }
     private fun id(pkg: String) = "profile:$pkg:" + slot(pkg)
     fun read(pkg: String) = prefs.getString(id(pkg), null)?.let { JSONObject(it) } ?: Layouts.fresh(pkg)
+    fun weapons(pkg:String,n:Int=slot(pkg)) = prefs.getString("weapons:$pkg:$n",null)?.let { JSONObject(it) } ?: Weapons.fresh(pkg)
     fun save(pkg: String, data: JSONObject) {
         require(data.getString("package") == pkg) { "包名不一致" }
         val value = data.toString()

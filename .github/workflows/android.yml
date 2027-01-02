@@ -27,6 +27,11 @@ jobs:
           cargo fmt --all --check
           cargo check --locked --workspace --all-targets
           cargo test --locked --workspace
+          cargo run --locked --release -p weapon-vision --example vision_bench -- 1000
+          cargo run --locked --release -p weapon-vision --example vision_bench -- 1000 --aligned
+          demo="$RUNNER_TEMP/vision-demo"
+          cargo run --locked --release -p weapon-vision --example vision_bench -- --demo "$demo"
+          cargo run --locked --release -p weapon-vision --example recognize -- eval "$demo/config.json" "$demo" "$demo/cases.json"
           cargo run --locked --release -p mappingd --example sight_stress -- 180000
           cargo check --locked --workspace --target aarch64-linux-android --target armv7-linux-androideabi
       - uses: actions/setup-java@v5

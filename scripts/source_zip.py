@@ -9,8 +9,8 @@ os.chdir(root)
 files = [Path(p) for p in (
     ".github/workflows/android.yml", ".gitignore", "Cargo.toml", "Cargo.lock", "README.md",
     "android/settings.gradle.kts", "android/gradle.properties", "android/app/build.gradle.kts",
-    "examples/training.json", "scripts/activate.py", "scripts/activate.cmd",
-    "scripts/activate.command", "scripts/build.sh", "scripts/source_zip.py",
+    "examples/training.json", "examples/weapons/profiles.json", "scripts/activate.py", "scripts/activate.cmd",
+    "scripts/activate.command", "scripts/build.sh", "scripts/verify_apk.py", "scripts/source_zip.py",
 )]
 files += sorted(Path("crates").glob("*/Cargo.toml"))
 files += sorted(Path("crates").rglob("*.rs"))

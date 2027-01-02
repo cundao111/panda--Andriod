@@ -1,0 +1,12 @@
+[package]
+name = "weapon-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+config-schema.workspace = true
+input-types.workspace = true
+triple_buffer = "8"
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -14,6 +14,7 @@ fn random_point(at: Point, r: f32, seed: &mut u32, aspect: f32) -> Point {
 
 use input_types::*;
 use macro_runtime::Task;
+use weapon_runtime::{Controller, Manual, Reader};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Owner {
@@ -175,6 +176,8 @@ impl State {
 }
 pub struct Engine {
     profile: Profile,
+    weapon: Option<Reader>,
+    manual: Option<Box<Manual>>,
     states: Vec<State>,
     keys: [[bool; KEYS]; DEVICES],
     counts: [u8; KEYS],
@@ -208,6 +211,8 @@ impl Engine {
         Ok(Self {
             states: vec![State::default(); profile.bindings.len()],
             profile,
+            weapon: None,
+            manual: None,
             keys: [[false; KEYS]; DEVICES],
             counts: [0; KEYS],
             slots: Slots {
@@ -226,6 +231,39 @@ impl Engine {
             hide_presses: 0,
             layout_presses: 0,
         })
+    }
+    /// Bind once at session creation. Move the controller to the control worker;
+    /// later edits and changes use that handle and never reconstruct the engine.
+    pub fn with_weapons(profile: Profile, config: &str) -> Result<(Self, Controller), String> {
+        let mut engine = Self::new(profile)?;
+        let (writer, reader) = Controller::new(&engine.profile.package, config)?;
+        engine.weapon = Some(reader);
+        Ok((engine, writer))
+    }
+    /// Only invoked at layout setup; switching a weapon never reloads that layout.
+    pub fn enable_manual(&mut self, config: &str, now: u64) -> Result<(), String> {
+        let (manual, reader) = Manual::new(&self.profile, config, now)?;
+        self.manual = Some(Box::new(manual));
+        self.weapon = Some(reader);
+        Ok(())
+    }
+    pub fn manual_status(&self) -> Option<(&str, &str, bool)> {
+        self.manual.as_deref().map(Manual::status)
+    }
+    pub fn vision_state(&mut self, now: u64) -> Option<(bool, u64, u64)> {
+        let m = self.manual.as_mut()?;
+        m.expire(now);
+        Some(m.vision_state(now))
+    }
+    pub fn observe_weapon(&mut self, revision: u64, id: &str, age_ms: u64, now: u64) -> bool {
+        self.enabled
+            && self
+                .manual
+                .as_mut()
+                .is_some_and(|m| m.observe(revision, id, age_ms, now))
+    }
+    pub fn select_weapon(&mut self, id: &str, now: u64) -> bool {
+        self.enabled && self.manual.as_mut().is_some_and(|m| m.select(id, now))
     }
     pub fn locked(&self) -> bool {
         self.locked
@@ -291,6 +329,12 @@ impl Engine {
             .min()
     }
     pub fn clear(&mut self, out: &mut impl Sink) {
+        if let Some(reader) = &mut self.weapon {
+            reader.clear();
+        }
+        if let Some(m) = self.manual.as_mut() {
+            m.reset()
+        }
         for (i, s) in self.states.iter_mut().enumerate() {
             self.slots.free(i, out);
             *s = State::default()
@@ -362,6 +406,9 @@ impl Engine {
                         self.keys[d][k] = false;
                         self.counts[k] -= 1
                     }
+                }
+                if let Some(m) = self.manual.as_mut() {
+                    m.device_reset(&self.counts, now)
                 }
                 for (i, s) in self.states.iter_mut().enumerate() {
                     if s.source == Some(e.device) {
@@ -467,6 +514,11 @@ impl Engine {
                     self.counts[k] += 1
                 } else {
                     self.counts[k] -= 1
+                }
+                if self.counts[k] == u8::from(v) {
+                    if let Some(m) = self.manual.as_mut() {
+                        m.edge(k as u16, v, now)
+                    }
                 }
                 self.reconcile(e.device, now, out);
             }
@@ -612,8 +664,15 @@ impl Engine {
                                 1.
                             };
                             let scale = gain * (1. + accel * len.min(100.) / 100.) / height;
-                            s.fx = s.fx * smooth + x * sx * scale * (1. - smooth);
-                            s.fy = s.fy * smooth + y * sy * scale * (1. - smooth);
+                            // Scale only the new delta. Preserve accumulated position,
+                            // filter history, slot ownership and the existing idle timer.
+                            let gains = self
+                                .weapon
+                                .as_mut()
+                                .map(|w| w.sample(now))
+                                .unwrap_or_default();
+                            s.fx = s.fx * smooth + x * sx * gains.x * scale * (1. - smooth);
+                            s.fy = s.fy * smooth + y * sy * gains.y * scale * (1. - smooth);
                             let [l, t, r, bt] = b.params.bounds.unwrap_or([0., 0., 1., 1.]);
                             let left = ((l - b.at.x) / aspect).max(-radius);
                             let right = ((r - b.at.x) / aspect).min(radius);
@@ -1025,7 +1084,9 @@ impl Engine {
                             if b.params.recoil_key == 0
                                 || self.counts[b.params.recoil_key as usize] > 0
                             {
-                                s.dy += *speed as f32 / 10000.;
+                                let factor =
+                                    self.weapon.as_mut().map_or(1., |w| w.sample(now).recoil);
+                                s.dy += *speed as f32 * factor / 10000.;
                                 if self.slots.find(o).is_some() {
                                     self.slots.put(o, b.at.shifted(0., s.dy), out);
                                 }

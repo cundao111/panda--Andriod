@@ -7,3 +7,4 @@ edition.workspace = true
 config-schema.workspace = true
 input-types.workspace = true
 macro-runtime.workspace = true
+weapon-runtime.workspace = true

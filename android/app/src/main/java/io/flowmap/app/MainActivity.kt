@@ -74,13 +74,14 @@ class MainActivity : Activity() {
         body.row(btn("＋ 添加游戏", true) { addGame() }, btn("测试画布") { launch(packageName) })
         card().apply {
             item(label("使用提示", 16, ink, true))
-            item(label("先激活，再授权悬浮窗和使用情况访问。进入游戏后轻触浮球编辑键位，长按浮球暂停。F10 可切换映射。", 14, muted))
+            item(label("先激活，再授权悬浮窗和使用情况访问。从「枪械」进入武器栏校准，授权启动自动识别。进入游戏后轻触浮球打开菜单，长按暂停。F10 可切换映射。", 14, muted))
             row(btn("测试布局") { manage(packageName) }, btn("结束映射") { stopMapping() })
         }
         body.row(btn("手柄校准"){startActivity(Intent(this,CalibrationActivity::class.java))},
             btn("光标管理"){startActivity(Intent(this,CursorActivity::class.java))})
         body.item(btn("云端配置 · 备份与恢复"){startActivity(Intent(this,CloudActivity::class.java))})
-        body.item(label("FlowMap    0.3.1    ·    Android 7+",12,muted))
+        val installed=packageManager.getPackageInfo(packageName,0).versionName.orEmpty()
+        body.item(label("FlowMap    $installed    ·    Android 7+",12,muted))
         Channel.show()
         if (store.prefs.getBoolean("rootAuto", false) && Channel.status == null) {
             handler.postDelayed({ if (Channel.status == null && !isFinishing) activation.root(false) }, 1200)
@@ -106,6 +107,7 @@ class MainActivity : Activity() {
             row.addView(label("  $title\n  ${store.name(pkg)}", 14, ink, true).apply {
                 setOnClickListener { manage(pkg) }
             }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(btn("枪械") { startActivity(Intent(this,WeaponActivity::class.java).putExtra("target",pkg)) })
             row.addView(btn("管理") { manage(pkg) })
             row.addView(btn("启动", true) { launch(pkg) })
             shortcuts.item(row)
@@ -123,6 +125,7 @@ class MainActivity : Activity() {
             }.show()
     }
     private fun stopMapping() {
+        stopService(Intent(this, CaptureService::class.java))
         stopService(Intent(this, OverlayService::class.java))
         Channel.load(null)
     }
@@ -175,7 +178,7 @@ class MainActivity : Activity() {
     }
     private fun manage(pkg: String) {
         editing = pkg
-        val entries = mutableListOf("选择布局", "编辑 JSON", "导入 JSON / 原版配置", "导出当前布局", "恢复上次保存", "恢复默认键位","新建布局","复制布局","重命名","删除当前布局","从剪贴板导入","分享配置","此游戏云端配置")
+        val entries = mutableListOf("选择布局", "编辑 JSON", "导入 JSON / 原版配置", "导出当前布局", "恢复上次保存", "恢复默认键位","新建布局","复制布局","重命名","删除当前布局","从剪贴板导入","分享配置","此游戏云端配置","枪械与灵敏度")
         if (pkg != packageName) entries.add("从列表移除")
         AlertDialog.Builder(this).setTitle(store.name(pkg)+"    ·    共 ${store.slots(pkg).size} 套")
             .setItems(entries.toTypedArray()) { _, i ->
@@ -212,7 +215,8 @@ class MainActivity : Activity() {
                         11 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_TEXT,store.read(pkg).toString()),"分享布局"))
                         12 -> startActivity(Intent(this,CloudActivity::class.java).putExtra("target",pkg))
-                        13 -> { store.games = store.games - pkg; games() }
+                        13 -> startActivity(Intent(this,WeaponActivity::class.java).putExtra("target",pkg))
+                        14 -> { store.games = store.games - pkg; games() }
                     }
                 }.onFailure { toast(it.message ?: "操作失败") }
             }.show()

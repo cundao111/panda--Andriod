@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <queries>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <package android:name="moe.shizuku.privileged.api"/>
@@ -17,6 +18,9 @@
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <activity android:name=".HudActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"/>
+        <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="mediaProjection"/>
+        <activity android:name=".WeaponActivity" android:exported="false" />
         <activity android:name=".CloudActivity" android:exported="false"/>
         <activity android:name=".CanvasActivity" android:exported="false" />
         <activity android:name=".CalibrationActivity" android:exported="false" />

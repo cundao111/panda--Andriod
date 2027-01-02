@@ -57,13 +57,7 @@ else
   "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
 fi
 # Check the built manifest before the unsigned artifact can reach the signing job.
-"$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > target/badging.txt
-grep -F "package: name='io.flowmap.app' versionCode='${FLOWMAP_VERSION_CODE:-3}' versionName='0.4.0'" target/badging.txt
-grep -Fx "sdkVersion:'24'" target/badging.txt
-if [[ "$variant" == release ]] && grep -q '^application-debuggable' target/badging.txt; then
-  echo 'Refusing a debuggable release' >&2
-  exit 1
-fi
+python3 scripts/verify_apk.py "$apk" "${FLOWMAP_VERSION_CODE:-3}" 0.4.0 "$variant"
 python3 - "$apk" <<'PY'
 import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:

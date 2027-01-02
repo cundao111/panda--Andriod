@@ -95,4 +95,39 @@ class HudPlanTest {
         assertTrue(m.summary().contains("回退 500 次"))
         assertFalse(m.summary().contains("private_name"))
     }
+    @Test fun delayedCallbacksDoNotMakeNearDuplicateImagesIndependent(){
+        val p=HudPlan(1500)
+        p.update(10,2,0)
+        assertNull(p.decide("a",1,100,1_000_000_000))
+        assertFalse(p.fresh(190,1_016_000_000))
+        assertNull(p.decide("a",1,190,1_016_000_000))
+        assertFalse(p.fresh(195,999_000_000))
+        assertTrue(p.fresh(200,1_032_000_000))
+        assertEquals("a",p.decide("a",1,200,1_032_000_000))
+        p.update(11,2,0)
+        assertNull(p.decide("b",2,210,0))
+        assertFalse(p.fresh(241,0))
+        assertEquals("b",p.decide("b",2,242,0))
+    }
+    @Test fun lateIpcRepliesLeaveTimeToRefreshAndKeysOverrideBackoff(){
+        val p=HudPlan(1500)
+        p.update(1,1,180)
+        assertNull(p.decide("akm",2,200))
+        assertEquals("akm",p.decide("akm",2,250))
+        assertEquals(1200L,p.update(1,2,0,950))
+        assertEquals("akm",p.decide("akm",2,2200))
+        assertEquals(100L,p.update(1,3,0,4800))
+        assertEquals(185L,p.update(1,5,180,4810))
+        assertNull(p.decide("akm",2,5000))
+    }
+    @Test fun repeatedResetsCannotReuseCandidatesAcrossSessions(){
+        val p=HudPlan(1500)
+        for(i in 1L..100000L){
+            p.update(i,2,0)
+            assertNull(p.decide("a",1,100,5_000_000))
+            if(i%2==0L)p.reset() else p.discardCandidate()
+            assertNull(p.decide("a",1,150,55_000_000))
+            assertEquals("",p.decide("",0,155))
+        }
+    }
 }

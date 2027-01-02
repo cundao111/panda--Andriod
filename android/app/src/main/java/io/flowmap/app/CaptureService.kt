@@ -156,7 +156,7 @@ class CaptureService : Service() {
                     }
                     return@guarded
                 }
-                val delay=plan.update(session,rev,v.optLong("wait")) ?: return@guarded
+                val delay=plan.update(session,rev,v.optLong("wait"),SystemClock.elapsedRealtime()) ?: return@guarded
                 detach()
                 schedule(delay)
             }
@@ -238,7 +238,10 @@ class CaptureService : Service() {
             if(!valid()){detach();schedule(300);return}
             if(image.timestamp>0 && image.timestamp<=lastTime) return
             if(image.timestamp>0) lastTime=image.timestamp
-            if(!plan.fresh(SystemClock.elapsedRealtime()))return
+            val now=SystemClock.elapsedRealtime()
+            // A queued callback can run ahead of an overdue timeout on the same looper.
+            if(now-started>=350L){timeout.run();return}
+            if(!plan.fresh(now,image.timestamp))return
             misses=0
             val plane=image.planes.first()
             check(plane.pixelStride==4 && plane.buffer.isDirect){"不支持的共享像素格式"}
@@ -246,12 +249,12 @@ class CaptureService : Service() {
             val result=JSONObject(requireNotNull(Bridge.readHud(plane.buffer.slice(),image.width,image.height,plane.rowStride)))
             val elapsed=(System.nanoTime()-t)/1e6
             stats.sample(elapsed)
-            deliver(result.getString("id"),result.getInt("slot"),result.getDouble("score"),elapsed)
+            deliver(result.getString("id"),result.getInt("slot"),result.getDouble("score"),elapsed,image.timestamp)
         }
     }
-    private fun deliver(id:String,position:Int,score:Double,ms:Double){
+    private fun deliver(id:String,position:Int,score:Double,ms:Double,imageNs:Long=0L){
         if(!valid()) {detach();schedule(300);return}
-        val accepted=plan.decide(id,position,SystemClock.elapsedRealtime())
+        val accepted=plan.decide(id,position,SystemClock.elapsedRealtime(),imageNs)
         if(accepted==null) {
             if(armed && !confirmStarted) worker.postDelayed(retryStill,90)
             else {detach();schedule(40)}

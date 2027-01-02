@@ -138,7 +138,7 @@ impl Signature {
         }
         Some(())
     }
-    fn score(&self, other: &Self) -> f32 {
+    fn score(&self, other: &Self, shifts: &[(Rows, Rows); 5]) -> f32 {
         let total = (self.area + other.area) as f32;
         let outer = self.area.max(other.area) as f32;
         let edge_sum = (self.perimeter + other.perimeter) as f32;
@@ -146,10 +146,7 @@ impl Signature {
         let mut alignment = (0i32, 0usize, 0usize);
         // Count pixels shifted off the canvas as misses. Otherwise clipping could
         // improve a match. Full search avoids dropping a close second candidate.
-        for dx in -2i32..=2 {
-            let shift = |word: u128| if dx < 0 { word >> -dx } else { word << dx };
-            let body = self.body.map(shift);
-            let edge = self.edge.map(shift);
+        for (dx, (body, edge)) in (-2i32..=2).zip(shifts) {
             for dy in -2i32..=2 {
                 let a = dy.max(0) as usize;
                 let b = (-dy).max(0) as usize;
@@ -244,10 +241,17 @@ impl Bank {
     }
     fn compare(&self, s: &Signature, settings: &Vision) -> Decision<'_> {
         let (mut best, mut second, mut winner) = (0f32, 0f32, None);
+        // Every template uses the same five horizontal positions. Compute them once
+        // on the recognition thread, keeping the original iteration and tie order.
+        let shifts = std::array::from_fn(|i| {
+            let dx = i as i32 - 2;
+            let shift = |word: u128| if dx < 0 { word >> -dx } else { word << dx };
+            (s.body.map(shift), s.edge.map(shift))
+        });
         for (label, samples) in &self.0 {
             let score = samples
                 .iter()
-                .map(|image| s.score(image))
+                .map(|image| s.score(image, &shifts))
                 .fold(0f32, f32::max);
             if score > best {
                 second = best;

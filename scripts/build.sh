@@ -45,7 +45,7 @@ from pathlib import Path
 reports = Path('android/app/build/test-results/testReleaseUnitTest').glob('TEST-*.xml')
 suites = [ElementTree.parse(p).getroot() for p in reports]
 count = sum(int(s.get('tests'))-int(s.get('skipped')) for s in suites)
-assert count >= 5
+assert count >= 19
 print('Android JVM tests passed:', count)
 TESTS
 apk="dist/FlowMap-$variant.apk"
@@ -55,6 +55,14 @@ if [[ "$variant" == release ]]; then
 else
   cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
   "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+fi
+# Check the built manifest before the unsigned artifact can reach the signing job.
+"$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > target/badging.txt
+grep -F "package: name='io.flowmap.app' versionCode='${FLOWMAP_VERSION_CODE:-3}' versionName='0.4.0'" target/badging.txt
+grep -Fx "sdkVersion:'24'" target/badging.txt
+if [[ "$variant" == release ]] && grep -q '^application-debuggable' target/badging.txt; then
+  echo 'Refusing a debuggable release' >&2
+  exit 1
 fi
 python3 - "$apk" <<'PY'
 import sys,zipfile

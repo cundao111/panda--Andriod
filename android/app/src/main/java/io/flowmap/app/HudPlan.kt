@@ -39,7 +39,14 @@ class HudPlan(private val interval:Long,private val ttl:Long=2500L) {
     private var next=interval
     val pending get()=candidate!=null
     fun discardCandidate(){candidate=null}
-    fun fresh(now:Long)=candidate==null || now-candidateAt>=32
+    // Image timestamps and elapsedRealtime may have different time origins.
+    // Compare deltas within each clock. Zero denotes an unavailable image clock.
+    private var candidateNs=0L
+    fun fresh(now:Long,imageNs:Long=0L):Boolean {
+        if(candidate==null) return true
+        return now-candidateAt>=32 &&
+            (candidateNs<=0 || imageNs<=0 || imageNs-candidateNs>=32_000_000L)
+    }
 
     var session=0L
         private set
@@ -53,21 +60,28 @@ class HudPlan(private val interval:Long,private val ttl:Long=2500L) {
         stable=0; blanks=0; confirmedAt=0; next=interval; session=0; revision=-1; expected=-1; candidate=null; last=""
     }
     // Null means no changes to an already scheduled capture.
-    fun update(s:Long,r:Long,wait:Long):Long? {
+    fun update(s:Long,r:Long,wait:Long,now:Long=confirmedAt):Long? {
         if (s==session && r==revision) return null
         val ack=s==session && r==expected && wait==0L
         if (!ack) {last="";stable=0;blanks=0;next=interval}
         session=s; revision=r; expected=-1; candidate=null
-        return if(ack) next else wait.coerceIn(0L,2000L)+5
+        if(!ack) return wait.coerceIn(0L,2000L)+5
+        if(last.isEmpty()) return next
+        // A slow acknowledgement consumes part of the lifetime of this observation.
+        // Keep an acquisition margin without turning a late reply into a busy loop.
+        val elapsed=(now-confirmedAt).coerceAtLeast(0L)
+        val budget=ttl-elapsed-minOf(600L,ttl/4)
+        return minOf(next,budget.coerceAtLeast(100L))
     }
     // A new weapon requires two matching fresh frames. Unknown falls back immediately.
-    fun decide(id:String,slot:Int,now:Long):String? {
+    fun decide(id:String,slot:Int,now:Long,imageNs:Long=0L):String? {
         val key=if(slot in 1..2 && id.isNotEmpty()) "$slot/$id" else ""
         if(now-confirmedAt>=ttl){last="";stable=0}
         val previous=last
         if(key.isNotEmpty() && key!=last && candidate==null) {
-            candidate=key;candidateAt=now;return null
+            candidate=key;candidateAt=now;candidateNs=imageNs;return null
         }
+        if(candidate!=null && key==candidate && now-candidateAt<=400 && !fresh(now,imageNs)) return null
         last=when {
             candidate!=null && (candidate!=key || now-candidateAt !in 1L..400L) -> ""
             else -> key

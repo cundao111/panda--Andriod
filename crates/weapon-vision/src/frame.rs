@@ -94,19 +94,44 @@ impl<'a> Frame<'a> {
             let p = (((k as f32 + 0.5) * n as f32 / total as f32 - 0.5).max(0.) * 256.) as usize;
             (p >> 8, ((p >> 8) + 1).min(n - 1), (p & 255) as u32)
         };
-        let mut xs = [(0, 0, 0); WIDTH];
-        for (i, item) in xs[..w].iter_mut().enumerate() {
-            *item = axis(self.width, i, w)
-        }
         let mut hist = [0usize; 256];
         out.fill(0);
-        for y in 0..h {
-            let (a, b, dy) = axis(self.height, y, h);
-            let start = ((HEIGHT - h) / 2 + y) * WIDTH + (WIDTH - w) / 2;
-            for (dst, &(x, z, dx)) in out[start..start + w].iter_mut().zip(&xs) {
-                let mix = |row| self.pixel(x, row) * (256 - dx) + self.pixel(z, row) * dx;
-                *dst = ((mix(a) * (256 - dy) + mix(b) * dy + 32768) >> 16) as u8;
-                hist[*dst as usize] += 1;
+        let offset = (HEIGHT - h) / 2 * WIDTH + (WIDTH - w) / 2;
+        if self.width == w && self.height == h {
+            // Pixel centers already coincide. Respect cropped row strides and PNG alpha.
+            for y in 0..h {
+                let start = offset + y * WIDTH;
+                for (x, dst) in out[start..start + w].iter_mut().enumerate() {
+                    *dst = self.pixel(x, y) as u8;
+                    hist[*dst as usize] += 1;
+                }
+            }
+        } else {
+            let mut xs = [(0, 0, 0); WIDTH];
+            for (i, item) in xs[..w].iter_mut().enumerate() {
+                *item = axis(self.width, i, w)
+            }
+            // Consecutive source rows have different parity. Keep both horizontal
+            // interpolations at 8 fractional bits and round only after vertical mixing.
+            let mut rows = [[0u32; WIDTH]; 2];
+            let mut tags = [usize::MAX; 2];
+            for y in 0..h {
+                let (a, b, dy) = axis(self.height, y, h);
+                for row in [a, b] {
+                    let slot = row & 1;
+                    if tags[slot] != row {
+                        tags[slot] = row;
+                        for (v, &(x, z, dx)) in rows[slot][..w].iter_mut().zip(&xs) {
+                            *v = self.pixel(x, row) * (256 - dx) + self.pixel(z, row) * dx;
+                        }
+                    }
+                }
+                let start = offset + y * WIDTH;
+                for (i, dst) in out[start..start + w].iter_mut().enumerate() {
+                    *dst =
+                        ((rows[a & 1][i] * (256 - dy) + rows[b & 1][i] * dy + 32768) >> 16) as u8;
+                    hist[*dst as usize] += 1;
+                }
             }
         }
         let quantile = |percent| {
@@ -259,5 +284,61 @@ impl Frame<'_> {
     pub(crate) fn shift(self, r: &mut Roi, x: i32, y: i32) {
         r.x += x as f32 / self.width as f32;
         r.y += y as f32 / self.height as f32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Scalar four-tap reference, including last-row buffers without trailing padding.
+    #[test]
+    fn resampling_is_bit_exact_for_padded_icons_and_alpha() {
+        for (w, h) in [
+            (8, 8),
+            (73, 24),
+            (96, 36),
+            (128, 48),
+            (128, 32),
+            (165, 56),
+            (271, 90),
+            (48, 96),
+            (450, 35),
+        ] {
+            for channels in 1..=4 {
+                let stride = w * channels + 17;
+                let data: Vec<u8> = (0..stride * h - 17)
+                    .map(|i| ((i * 89) ^ (i >> 6)) as u8)
+                    .collect();
+                let f = Frame::new(&data, w, h, stride, channels).unwrap();
+                let scale = (WIDTH as f32 / w as f32).min(HEIGHT as f32 / h as f32);
+                let (nx, ny) = (
+                    (w as f32 * scale).round() as usize,
+                    (h as f32 * scale).round() as usize,
+                );
+                let axis = |k: usize, n: usize, m: usize| {
+                    let p =
+                        (((k as f32 + 0.5) * n as f32 / m as f32 - 0.5).max(0.) * 256.) as usize;
+                    (p / 256, (p / 256 + 1).min(n - 1), (p % 256) as u32)
+                };
+                let mut expected = [0; WIDTH * HEIGHT];
+                let mut actual = [255; WIDTH * HEIGHT];
+                let mut values = Vec::new();
+                for j in 0..ny {
+                    let (a, b, dy) = axis(j, h, ny);
+                    for i in 0..nx {
+                        let (x, z, dx) = axis(i, w, nx);
+                        let row = |y| f.pixel(x, y) * (256 - dx) + f.pixel(z, y) * dx;
+                        let v = ((row(a) * (256 - dy) + row(b) * dy + 32768) >> 16) as u8;
+                        expected[((HEIGHT - ny) / 2 + j) * WIDTH + (WIDTH - nx) / 2 + i] = v;
+                        values.push(v);
+                    }
+                }
+                values.sort_unstable();
+                let q = |p: usize| values[(p * values.len()).div_ceil(100) - 1];
+                assert_eq!(f.normalize(&mut actual), Some((q(15), q(99))));
+                assert_eq!(actual, expected, "{w}x{h} channels={channels}");
+            }
+        }
     }
 }

@@ -180,6 +180,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     };
     let timed = matches!(case, "repeat" | "vision" | "capture");
     let mut latency = [0u64; 2001];
+    let mut peak_step = 0;
     let mut max_ns = 0u128;
     let mut over_ms = 0u64;
     let mut d = Dispatcher::default();
@@ -199,6 +200,13 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
     }
     p.running = true;
     for j in 0..ms {
+        // Rotate the velocity vector once per 200 reports at 1000 Hz.
+        let angle = (j % 200) as f32 * std::f32::consts::TAU / 200.;
+        let (y, x) = angle.sin_cos();
+        let (dx, dy) = ((3. * x).round() as i32, (3. * y).round() as i32);
+        // Include switch observations, stale result rejection and key edges in
+        // the timed step. Exclude trajectory generation and assertions below.
+        let start = timed.then(std::time::Instant::now);
         let now = (j + 1) * 1000;
         if case == "capture" {
             d.dispatch(&mut p, |out| weapons::capture(&mut e, j, now, out));
@@ -224,13 +232,8 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
                 )
             });
         }
-        // Rotate the velocity vector once per 200 reports at 1000 Hz.
-        let angle = (j % 200) as f32 * std::f32::consts::TAU / 200.;
-        let (y, x) = angle.sin_cos();
-        let (dx, dy) = ((3. * x).round() as i32, (3. * y).round() as i32);
         let previous = p.position;
         let lifts = p.lifts;
-        let start = timed.then(std::time::Instant::now);
         for (ty, code, value) in [(2, 0, dx), (2, 1, dy), (0, 0, 0)] {
             decoder.feed(ty, code, value, (0, 0), |input| {
                 d.dispatch(&mut p, |out| {
@@ -241,7 +244,10 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
         d.dispatch(&mut p, |out| e.tick(now, out));
         if let Some(start) = start {
             let ns = start.elapsed().as_nanos();
-            max_ns = max_ns.max(ns);
+            if ns > max_ns {
+                max_ns = ns;
+                peak_step = j;
+            }
             over_ms += u64::from(ns >= 1000000);
             latency[(ns / 50).min(2000) as usize] += 1;
         }
@@ -292,7 +298,7 @@ fn run(case: &str, ms: u64, radius: f32) -> u64 {
             n += b;
             if n * 100 >= ms * 99 {
                 println!(
-                    "input case={case} radius={radius} p99_bucket_ns={} over_100us={} max_ns={max_ns} at_least_1ms={over_ms}",
+                    "input case={case} radius={radius} p99_bucket_ns={} over_100us={} max_ns={max_ns} peak_step={peak_step} at_least_1ms={over_ms}",
                     i * 50,
                     latency[2000]
                 );
